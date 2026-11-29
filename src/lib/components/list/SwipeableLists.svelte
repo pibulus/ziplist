@@ -803,11 +803,17 @@
     height: 20px;
   }
 
-  .nav-arrow:hover,
-  .nav-arrow:focus-visible {
+  .nav-arrow:hover {
     color: var(--zl-text-color-primary, #444);
     background: rgba(var(--zl-primary-color-rgb, 255, 176, 0), 0.12);
-    outline: none;
+    transform: scale(1.08);
+  }
+
+  .nav-arrow:focus-visible {
+    color: var(--zl-text-color-primary, #444);
+    background: rgba(var(--zl-primary-color-rgb, 255, 176, 0), 0.16);
+    outline: 2.5px solid #1e1714;
+    outline-offset: 2px;
     transform: scale(1.08);
   }
 
@@ -915,10 +921,14 @@
     pointer-events: none;
   }
 
-  .nav-add-list:hover,
+  .nav-add-list:hover {
+    transform: scale(1.12) rotate(90deg);
+  }
+
   .nav-add-list:focus-visible {
     transform: scale(1.12) rotate(90deg);
-    outline: none;
+    outline: 2.5px solid #1e1714;
+    outline-offset: 2px;
   }
 
   .nav-add-list:hover::before,

@@ -124,9 +124,13 @@
     box-shadow: none;
   }
 
-  .modal-close-btn:focus,
-  .modal-close-btn:focus-visible {
+  .modal-close-btn:focus:not(:focus-visible) {
     outline: none;
+  }
+
+  .modal-close-btn:focus-visible {
+    outline: 3px solid #1e1714;
+    outline-offset: 2px;
   }
 
   .modal-close-glyph {

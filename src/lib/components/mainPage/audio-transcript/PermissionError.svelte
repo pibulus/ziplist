@@ -71,15 +71,14 @@
 
 <div
   class="permission-error-container flex w-full justify-center"
-  role="status"
+  role="alert"
   aria-labelledby="permission_error_title"
   aria-describedby="permission_error_description"
-  aria-live="polite"
 >
   <div class="permission-error-modal">
     <!-- Icon and title -->
     <div class="modal-header">
-      <div class="error-icon">
+      <div class="error-icon" aria-hidden="true">
         <svg
           xmlns="http://www.w3.org/2000/svg"
           width="24"
@@ -91,6 +90,7 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           class="h-6 w-6"
+          aria-hidden="true"
         >
           <circle cx="12" cy="12" r="10"></circle>
           <line x1="12" y1="8" x2="12" y2="12"></line>
@@ -109,7 +109,7 @@
     <div class="error-steps">
       {#each steps as step, index}
         <div class="step">
-          <div class="step-number">{index + 1}</div>
+          <div class="step-number" aria-hidden="true">{index + 1}</div>
           <p>{step}</p>
         </div>
       {/each}
@@ -218,5 +218,16 @@
   .dismiss-btn:active {
     transform: translate(1px, 1px);
     box-shadow: 1px 1px 0 #1e1714;
+  }
+
+  .dismiss-btn:focus-visible {
+    outline: 3px solid #1e1714;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dismiss-btn:active {
+      transform: none;
+    }
   }
 </style>

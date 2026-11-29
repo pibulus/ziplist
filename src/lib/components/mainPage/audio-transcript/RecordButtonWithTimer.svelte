@@ -645,13 +645,14 @@
   }
 
   /* Focus ring */
-  .record-button:focus {
+  .record-button:focus:not(:focus-visible) {
     outline: none;
   }
 
   .record-button:focus-visible {
-    outline: 3px solid var(--zl-cta-color, #ffb000);
+    outline: 3px solid #1e1714;
     outline-offset: 3px;
+    box-shadow: 0 0 0 6px rgba(var(--zl-cta-color-rgb, 255, 176, 0), 0.42);
   }
 
   /* Idle hover & active tactile states */

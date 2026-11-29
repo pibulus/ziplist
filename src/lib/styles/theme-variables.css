@@ -97,7 +97,7 @@
   --zl-vibe-control-bg: #ffb000;
   --zl-vibe-caret: #f472b6;
   --zl-vibe-caret-glow: rgba(244, 114, 182, 0.45);
-  --zl-vibe-accent-text: #db2777;
+  --zl-vibe-accent-text: #be185d;
 
   --zl-footer-shadow: 0 -4px 16px rgba(255, 106, 194, 0.08);
 
@@ -310,7 +310,7 @@ html[data-theme="highlighter"] {
   --zl-vibe-control-bg: #ffb000;
   --zl-vibe-caret: #f472b6;
   --zl-vibe-caret-glow: rgba(244, 114, 182, 0.45);
-  --zl-vibe-accent-text: #db2777;
+  --zl-vibe-accent-text: #be185d;
   --zl-footer-shadow: 0 -4px 16px rgba(255, 106, 194, 0.1);
 }
 

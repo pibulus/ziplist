@@ -118,6 +118,7 @@
 
   <main
     id="main-content"
+    tabindex="-1"
     class="mx-auto flex w-full max-w-md flex-col items-center sm:max-w-lg md:max-w-2xl"
   >
     <slot />
@@ -138,7 +139,7 @@
           © {footerYear}
           {appName}
         </span>
-        <span class="footer-dot mx-2">•</span>
+        <span class="footer-dot mx-2" aria-hidden="true">•</span>
         <!-- Mobile steps words aside cleanly via clip-path so screen readers
              keep the attribution and only the charm remains visible. -->
         <span class="footer-meta flex min-w-0 items-center text-sm font-light">
@@ -190,9 +191,11 @@
     transition: transform 0.15s ease;
   }
 
-  .skip-link:focus {
+  .skip-link:focus,
+  .skip-link:focus-visible {
     transform: translateY(0);
-    outline: none;
+    outline: 3px solid #1e1714;
+    outline-offset: 3px;
   }
 
   /* The cream ground is the brand's constant — themes express through the

@@ -35,11 +35,17 @@
       transform 0.2s ease;
   }
 
-  .zl-brandmark:hover,
+  .zl-brandmark:hover {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+
   .zl-brandmark:focus-visible {
     opacity: 1;
     transform: translateY(-1px);
-    outline: none;
+    outline: 2.5px solid #1e1714;
+    outline-offset: 3px;
+    border-radius: 8px;
   }
 
   .zl-brandmark-icon {
