@@ -2,6 +2,8 @@
 
 **Talk it into a list. Tick it off.**
 
+![ZipList voice checklist interface](screenshots/hero.png)
+
 ZipList is a warm little voice checklist for groceries, errands, packing,
 gear, chores, and all the small things you just need to get down.
 
