@@ -4,13 +4,20 @@ import { env } from "$env/dynamic/private";
 import { env as publicEnv } from "$env/dynamic/public";
 import { json } from "@sveltejs/kit";
 import { enforceRateLimit } from "$lib/server/rateLimiter";
+import { enforceGeminiDailyBudget } from "$lib/server/geminiBudget";
 import { transcribeWithOpenRouter } from "$lib/server/openrouterFallback";
 import { validateOrder } from "$lib/server/smartOrder.js";
 
 let genAI = null;
 let genAIKey = "";
 
-const MAX_UPLOAD_BYTES = Number(env.MAX_UPLOAD_BYTES ?? "15728640");
+const MAX_UPLOAD_BYTES = Number(env.MAX_UPLOAD_BYTES ?? "12582912");
+const MAX_MULTIPART_CONTENT_LENGTH = Number(
+  env.MAX_MULTIPART_CONTENT_LENGTH ?? String(12 * 1024 * 1024),
+);
+const MAX_JSON_CONTENT_LENGTH = Number(
+  env.MAX_JSON_CONTENT_LENGTH ?? String(64 * 1024),
+);
 const MAX_PROMPT_CHARS = 12000;
 const DEFAULT_AUDIO_MIME_TYPE = "audio/webm";
 const GENERATION_CONFIG = {
@@ -25,7 +32,7 @@ const GENERATION_CONFIG = {
 function getAllowedOrigins(eventOrigin) {
   const configured = (env.ALLOWED_ORIGINS ?? "")
     .split(",")
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean);
   if (configured.length > 0) return configured;
   if (dev) return [];
@@ -33,7 +40,7 @@ function getAllowedOrigins(eventOrigin) {
   if (publicEnv.PUBLIC_APP_URL?.trim()) {
     defaults.add(publicEnv.PUBLIC_APP_URL.trim().replace(/\/+$/, ""));
   }
-  if (eventOrigin) defaults.add(eventOrigin);
+  if (eventOrigin) defaults.add(eventOrigin.replace(/\/+$/, ""));
   return [...defaults];
 }
 
@@ -41,14 +48,15 @@ function isOriginAllowed(request, eventOrigin) {
   const allowedOrigins = getAllowedOrigins(eventOrigin);
   if (!allowedOrigins.length) return true;
 
-  const origin = request.headers.get("origin");
-  // Same-origin fetches without Origin header are guarded by Sec-Fetch-Site when present
-  if (!origin) {
-    const fetchSite = request.headers.get("sec-fetch-site");
-    return !fetchSite || fetchSite === "same-origin" || fetchSite === "none";
+  const origin = request.headers.get("origin")?.trim().replace(/\/+$/, "");
+  if (origin) {
+    return allowedOrigins.includes(origin);
   }
 
-  return allowedOrigins.includes(origin);
+  // Production POSTs without an Origin header MUST prove same-origin via
+  // Fetch Metadata; reject bare requests missing both Origin & Sec-Fetch-Site.
+  const fetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  return fetchSite === "same-origin";
 }
 
 function estimateBase64Bytes(value) {
@@ -385,6 +393,10 @@ ${items.map((item) => `id=${item.id} :: ${item.text}`).join("\n")}`;
 
 export async function POST(event) {
   try {
+    if (!isOriginAllowed(event.request, event.url?.origin)) {
+      return json({ error: "Request origin is not allowed" }, { status: 403 });
+    }
+
     const rateLimitResponse = await enforceRateLimit(event);
     if (rateLimitResponse) {
       return rateLimitResponse;
@@ -397,15 +409,42 @@ export async function POST(event) {
       );
     }
 
-    if (!isOriginAllowed(event.request, event.url?.origin)) {
-      return json({ error: "Request origin is not allowed" }, { status: 403 });
+    const contentType = event.request.headers.get("content-type") || "";
+    const isJson = contentType.includes("application/json");
+    const maxBytes = isJson
+      ? MAX_JSON_CONTENT_LENGTH
+      : MAX_MULTIPART_CONTENT_LENGTH;
+    const declaredLength = Number(
+      event.request.headers.get("content-length") ?? NaN,
+    );
+
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return json(
+        {
+          error: isJson
+            ? "Request payload is too large."
+            : "Audio file is too large. Try a shorter recording.",
+        },
+        { status: 413 },
+      );
     }
 
-    const contentType = event.request.headers.get("content-type") || "";
     let payload = null;
 
-    if (contentType.includes("application/json")) {
-      const body = await event.request.json().catch(() => null);
+    if (isJson) {
+      const rawText = await event.request.text().catch(() => null);
+      if (
+        rawText === null ||
+        Buffer.byteLength(rawText, "utf8") > MAX_JSON_CONTENT_LENGTH
+      ) {
+        return json({ error: "Request payload is too large." }, { status: 413 });
+      }
+      let body = null;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        body = null;
+      }
       if (body?.task === "order") {
         const items = (Array.isArray(body.items) ? body.items : [])
           .filter(
@@ -421,6 +460,11 @@ export async function POST(event) {
           }));
         if (items.length < 2) {
           return json({ order: items.map((item) => item.id) });
+        }
+
+        const dailyBudgetResponse = await enforceGeminiDailyBudget(event);
+        if (dailyBudgetResponse) {
+          return dailyBudgetResponse;
         }
 
         const requested = await orderItems(items);
@@ -441,6 +485,11 @@ export async function POST(event) {
       }
     } else {
       payload = await readTranscriptionPayload(event.request);
+    }
+
+    const dailyBudgetResponse = await enforceGeminiDailyBudget(event);
+    if (dailyBudgetResponse) {
+      return dailyBudgetResponse;
     }
 
     let text;

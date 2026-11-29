@@ -36,6 +36,12 @@
   for = "/version.json"
   [headers.values]
     Cache-Control = "no-store, max-age=0"
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
 
 [[headers]]
   for = "/import*"
@@ -71,6 +77,12 @@
   [headers.values]
     X-Robots-Tag = "noindex, nofollow, noarchive"
     Referrer-Policy = "no-referrer"
+
+[[redirects]]
+  from = "https://ziplist-netlify.netlify.app/*"
+  to = "https://ziplist.app/:splat"
+  status = 301
+  force = true
 
 [[redirects]]
   from = "/couples"

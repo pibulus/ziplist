@@ -43,6 +43,7 @@
 // netlify.toml carries a matching [[headers]] block. Change one, change both.
 
 import { dev } from "$app/environment";
+import { checkPerimeter } from "$lib/server/perimeter.js";
 
 const CSP = [
   "default-src 'self'",
@@ -85,6 +86,9 @@ function applySecurityHeaders(response) {
 
 /** @type {import('@sveltejs/kit').Handle} */
 export async function handle({ event, resolve }) {
+  const blocked = checkPerimeter(event, applySecurityHeaders);
+  if (blocked) return blocked;
+
   const isSpanish =
     event.url.pathname === "/es" || event.url.pathname.startsWith("/es/");
   const response = await resolve(event, {
@@ -104,6 +108,11 @@ export async function handle({ event, resolve }) {
   ) {
     response.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
     response.headers.set("Referrer-Policy", "no-referrer");
+  } else if (
+    event.url.pathname.startsWith("/api/") ||
+    event.url.pathname === "/version.json"
+  ) {
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
 
   return response;

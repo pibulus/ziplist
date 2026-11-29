@@ -11,7 +11,7 @@ const MAX_BUCKETS = Number(env.API_RATE_MAX_BUCKETS ?? "10000");
 
 const buckets = new Map();
 
-function getClientKey(event) {
+export function getClientKey(event) {
   // On Netlify Edge (`ziplist.app`), `x-nf-client-connection-ip` is stamped by
   // Netlify and cannot be spoofed by clients, whereas `cf-connecting-ip` is NOT
   // stripped when Cloudflare does not sit in front. Only trust `cf-connecting-ip`
@@ -35,7 +35,11 @@ function getClientKey(event) {
 
   const forwarded = event.request.headers.get("x-forwarded-for");
   if (forwarded) {
-    return forwarded.split(",")[0]?.trim() || "unknown";
+    const parts = forwarded
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return parts[parts.length - 1] || "unknown";
   }
 
   return "unknown";
