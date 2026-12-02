@@ -65,3 +65,9 @@ static/version.json
 
 # Playwright MCP scratch output
 .playwright-mcp
+
+# Local agent & ops notes (untracked on GitHub)
+CLAUDE.md
+GLOSSARY.md
+NEXT.md
+.launch-hints.yaml
