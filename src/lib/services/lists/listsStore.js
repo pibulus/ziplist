@@ -458,10 +458,10 @@ function withCompletedLast(items) {
   for (const item of items) {
     (item.checked ? completed : active).push(item);
   }
-  return [...active, ...completed].map((item, index) => ({
-    ...item,
-    order: index,
-  }));
+  const merged = [...active, ...completed];
+  return merged.map((item, index) =>
+    item.order === index ? item : { ...item, order: index },
+  );
 }
 
 function createLimitResult(message, reason = "limit") {

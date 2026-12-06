@@ -9,9 +9,17 @@ export const audioState = writable({
   previousState: null,
   timestamp: Date.now(),
   mimeType: null,
-  waveformData: [],
   timeLimit: false,
 });
+
+// Live waveform samples are frame-rate visual telemetry, not app state.
+// Keeping a module-level typed-array reference avoids 60-120Hz full-store
+// spreads, Array.from allocations, and subscriber fan-out while recording.
+let latestWaveformBuffer = null;
+
+export function getWaveformSnapshot() {
+  return latestWaveformBuffer;
+}
 
 // Recording state
 export const recordingState = writable({
@@ -84,11 +92,6 @@ export const recordingDuration = derived(
 
 export const errorMessage = derived(uiState, ($state) => $state.errorMessage);
 
-export const waveformData = derived(
-  audioState,
-  ($state) => $state.waveformData || [],
-);
-
 // Action functions to update the stores
 export const audioActions = {
   updateState(state, error = null) {
@@ -112,10 +115,8 @@ export const audioActions = {
   },
 
   setWaveformData(dataArray) {
-    audioState.update((current) => ({
-      ...current,
-      waveformData: dataArray,
-    }));
+    latestWaveformBuffer =
+      dataArray && dataArray.length > 0 ? dataArray : null;
   },
 
   setAudioBlob(blob, mimeType) {
@@ -270,13 +271,14 @@ export const uiActions = {
 
 // Reset function for when component unmounts
 export function resetStores() {
+  latestWaveformBuffer = null;
   audioState.set({
     state: AudioStates.IDLE,
     error: null,
     previousState: null,
     timestamp: Date.now(),
     mimeType: null,
-    waveformData: [],
+    timeLimit: false,
   });
 
   recordingState.set({

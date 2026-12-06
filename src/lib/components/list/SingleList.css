@@ -821,6 +821,7 @@
   flex-direction: column;
   position: relative;
   min-height: 0;
+  overscroll-behavior-y: contain;
 }
 
 .zl-list {
@@ -3811,30 +3812,59 @@ html[data-list-first="true"] .zl-item-move-panel {
   white-space: nowrap;
 }
 
-/* ── Pull-down-to-add ──────────────────────────────────────────────────────
-   A ghost of the draft row, pulled out from behind the top of the list by
-   the finger. Everything here is driven by two custom properties the touch
-   handler sets: --zl-pull (px of damped travel) and --zl-pull-t (0..1 toward
-   the commit threshold). No keyframes and no transition while the finger is
-   down — the gesture IS the animation, so the row cannot lag the thumb.
-
-   Two elements, not one, and that split is load-bearing: Tailwind's preflight
-   makes everything border-box, and a border-box height is floored by its own
-   borders. A single bordered element at `height: 0` is therefore 4px tall,
-   not 0 — a permanent gap above every list, on every card, forever. So the
-   outer element carries the height and clips, and owns no border at all;
-   the inner one carries the dashes and slides up behind the clip. At rest
-   the whole thing occupies exactly nothing. */
-.zl-pull-hint {
-  flex: none;
-  height: var(--zl-pull, 0px);
-  overflow: hidden;
-  /* Bottom-anchored so the row emerges downward from the top edge, the way
-     a drawer does, instead of unfurling from its own middle. */
+/* ── Pull-down-to-add (compositor-only, zero layout per move) ──────────────
+   A ghost of the draft row slides out from behind the top of the list under
+   the finger via `translate3d`, paired with translating `.zl-pull-content` by
+   the same `--zl-pull` distance. Zero height animation and zero layout pass
+   across N rows per touchmove; at rest `.zl-pull-content` has no transform
+   so no idle GPU layer is held. */
+.zl-pull-stage {
+  position: relative;
+  flex: 1 1 auto;
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.zl-pull-stage.pull-active {
+  clip-path: inset(0 -24px -100vh -24px);
+}
+
+.zl-pull-hint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 56px;
+  display: flex;
+  align-items: center;
   pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(0, -100%, 0);
+}
+
+.zl-pull-stage.pull-active .zl-pull-hint {
+  visibility: visible;
   opacity: var(--zl-pull-t, 0);
+  transform: translate3d(0, calc(var(--zl-pull, 0px) - 100%), 0);
+  will-change: transform, opacity;
+}
+
+.zl-pull-content {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.zl-pull-stage.pull-active .zl-pull-content {
+  transform: translate3d(0, var(--zl-pull, 0px), 0);
+  will-change: transform;
+}
+
+.zl-pull-stage.pull-settling .zl-pull-content {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .zl-pull-hint-row {
@@ -3872,7 +3902,7 @@ html[data-list-first="true"] .zl-item-move-panel {
 }
 
 /* Armed: dashes go solid and the row takes the list's own colour. */
-.zl-pull-hint.armed {
+.zl-pull-stage.pull-active .zl-pull-hint.armed {
   opacity: 1;
 }
 
@@ -3882,17 +3912,16 @@ html[data-list-first="true"] .zl-item-move-panel {
   color: var(--zl-text-color-primary, #1e1714);
 }
 
-/* The only animated state: finger up, drawer springs shut. Applied whenever
-   tracking is off, which covers the commit path too — the ghost closes as
-   the real draft row opens underneath it. */
-.zl-pull-hint.settling {
+/* The only animated state: finger up, drawer springs shut on the compositor. */
+.zl-pull-stage.pull-active .zl-pull-hint.settling {
   transition:
-    height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 200ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zl-pull-hint.settling {
+  .zl-pull-stage.pull-active .zl-pull-hint.settling,
+  .zl-pull-stage.pull-settling .zl-pull-content {
     transition: none;
   }
 

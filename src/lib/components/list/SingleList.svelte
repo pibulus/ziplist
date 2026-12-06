@@ -28,12 +28,40 @@
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
   let hasMounted = false;
+  // Track items whose checked state flipped within the last beat so crossing
+  // between active/completed blocks doesn't replay pop-in/out bounce parades
+  // during rapid multi-check streaks (checkmark sweep + settle carry that beat).
+  const recentlyToggledAt = new Map();
+  const TOGGLE_TRANSITION_SKIP_MS = 450;
+
+  function markRecentlyToggled(itemId) {
+    if (!itemId) return;
+    const now = performance.now();
+    recentlyToggledAt.set(itemId, now);
+    if (recentlyToggledAt.size > 24) {
+      for (const [id, ts] of recentlyToggledAt) {
+        if (now - ts > TOGGLE_TRANSITION_SKIP_MS * 2) {
+          recentlyToggledAt.delete(id);
+        }
+      }
+    }
+  }
+
+  function wasRecentlyToggled(itemId) {
+    if (!itemId || !recentlyToggledAt.has(itemId)) return false;
+    const elapsed = performance.now() - recentlyToggledAt.get(itemId);
+    if (elapsed > TOGGLE_TRANSITION_SKIP_MS) {
+      recentlyToggledAt.delete(itemId);
+      return false;
+    }
+    return true;
+  }
 
   // Gentle pop/scale-in for freshly added rows — a little overshoot via backOut
   // makes an add feel like it *lands*. Initial card mount renders immediately
   // at 0ms so deck virtualization never staggers existing items on swipe.
-  function itemIn(node, { delay = 0 } = {}) {
-    if (!hasMounted) {
+  function itemIn(node, { delay = 0, id = null } = {}) {
+    if (!hasMounted || wasRecentlyToggled(id)) {
       return { duration: 0 };
     }
     if (prefersReducedMotion) {
@@ -52,7 +80,10 @@
 
   // Quick, satisfying exit for deletes — collapse + fade in sub-200ms so the
   // list closes the gap cleanly. Reduced-motion gets a bare fast fade.
-  function itemOut() {
+  function itemOut(node, { id = null } = {}) {
+    if (wasRecentlyToggled(id)) {
+      return { duration: 0 };
+    }
     if (prefersReducedMotion) {
       return { duration: 120, css: (t) => `opacity: ${t}` };
     }
@@ -140,6 +171,7 @@
   let listContainerNode = null;
   const itemNodes = new Map();
   const settlingTimers = new Map();
+  const glowTimers = new Map();
   const MOBILE_REORDER_AUTO_SCROLL_EDGE_PX = 88;
   let touchDragPreviewItems = null;
   let touchDragItemId = null;
@@ -189,22 +221,26 @@
     if (unsubscribe) unsubscribe();
     if (nextListId) {
       unsubscribe = listsStore.subscribe((state) => {
-        allLists = state.lists || [];
+        const nextLists = state.lists || [];
+        allLists = nextLists;
         if (state.activeListId && state.activeListId !== nextListId) {
           movingItemId = null;
           shareTrayOpen = false;
           manageTrayOpen = false;
         }
-        const foundList = allLists.find((l) => l.id === nextListId);
-        if (foundList) list = foundList;
+        const foundList = nextLists.find((l) => l.id === nextListId);
+        // Only reassign `list` when this list's object reference actually changed
+        // so edits in a neighbouring slide never invalidate rows in this one.
+        if (foundList && foundList !== list) list = foundList;
       });
     } else {
       unsubscribe = listsStore.subscribe((state) => {
-        allLists = state.lists || [];
-        const activeListData = allLists.find(
+        const nextLists = state.lists || [];
+        allLists = nextLists;
+        const activeListData = nextLists.find(
           (l) => l.id === state.activeListId,
         );
-        if (activeListData) list = activeListData;
+        if (activeListData && activeListData !== list) list = activeListData;
       });
     }
   }
@@ -340,8 +376,14 @@
     clearTouchDragLongPressTimer();
     stopTouchDragAutoScroll();
     removeTouchDragListeners();
+    if (pullSettleTimer) {
+      clearTimeout(pullSettleTimer);
+      pullSettleTimer = null;
+    }
     settlingTimers.forEach((timer) => clearTimeout(timer));
     settlingTimers.clear();
+    glowTimers.forEach((timer) => clearTimeout(timer));
+    glowTimers.clear();
     if (typeof document !== "undefined") {
       document.body.classList.remove("zl-touch-dragging");
     }
@@ -805,31 +847,73 @@
     renderedActiveItems.some((item) => item.id === draftAfterItemId)
       ? draftAfterItemId
       : null;
-  $: renderedActiveEntries = (() => {
-    const entries = renderedActiveItems.map((item, index) => ({
-      id: item.id,
-      isDraft: false,
-      item,
-      step:
-        renderedActiveItems.length > 1
-          ? index / (renderedActiveItems.length - 1)
-          : 0,
-    }));
-    if (inlineDraftAnchorId) {
-      const anchorIdx = entries.findIndex(
-        (entry) => entry.id === inlineDraftAnchorId,
-      );
+  // Memoise rendered entry wrappers so unaffected rows keep identical object
+  // references across store updates, avoiding O(all rows) update churn per check.
+  let activeEntryCache = new Map();
+  let cachedInlineDraftEntry = null;
+
+  function buildRenderedActiveEntries(items, anchorId) {
+    const count = items.length;
+    const nextCache = new Map();
+    const entries = new Array(count);
+
+    for (let index = 0; index < count; index += 1) {
+      const item = items[index];
+      const step = count > 1 ? index / (count - 1) : 0;
+      const prev = activeEntryCache.get(item.id);
+      let entry;
+      if (prev && prev.item === item && prev.step === step) {
+        entry = prev;
+      } else {
+        const text = typeof item.text === "string" ? item.text : "";
+        const trimmed = text.trim();
+        const unchecked = !item.checked;
+        entry = {
+          id: item.id,
+          isDraft: false,
+          item,
+          step,
+          isSection:
+            unchecked && (/^##\s*/.test(text) || trimmed === "---"),
+          isPureDivider:
+            unchecked && (trimmed === "##" || trimmed === "---"),
+          isPortal: unchecked && /^(\u2192|->)\s+/.test(text),
+        };
+      }
+      nextCache.set(item.id, entry);
+      entries[index] = entry;
+    }
+
+    activeEntryCache = nextCache;
+
+    if (anchorId) {
+      const anchorIdx = entries.findIndex((entry) => entry.id === anchorId);
       if (anchorIdx !== -1) {
-        entries.splice(anchorIdx + 1, 0, {
-          id: "__inline_draft__",
-          isDraft: true,
-          item: null,
-          step: entries[anchorIdx].step,
-        });
+        const anchorStep = entries[anchorIdx].step;
+        if (
+          !cachedInlineDraftEntry ||
+          cachedInlineDraftEntry.step !== anchorStep
+        ) {
+          cachedInlineDraftEntry = {
+            id: "__inline_draft__",
+            isDraft: true,
+            item: null,
+            step: anchorStep,
+            isSection: false,
+            isPureDivider: false,
+            isPortal: false,
+          };
+        }
+        entries.splice(anchorIdx + 1, 0, cachedInlineDraftEntry);
       }
     }
     return entries;
-  })();
+  }
+
+  $: renderedActiveEntries = buildRenderedActiveEntries(
+    renderedActiveItems,
+    inlineDraftAnchorId,
+  );
   $: renderedCompletedItems = filteredSortedItems.filter(
     (item) => item.checked,
   );
@@ -857,26 +941,31 @@
 
   // Track previous item IDs to detect new items (from remote users)
   let previousItemIds = new Set();
-  $: {
+  let previousTrackedItemsRef = null;
+  $: if (list.items !== previousTrackedItemsRef) {
+    previousTrackedItemsRef = list.items;
     // Detect newly added items
     const currentItemIds = new Set(list.items.map((item) => item.id));
-    const newItemIds = [...currentItemIds].filter(
-      (id) => !previousItemIds.has(id),
-    );
-
-    // Add glow effect to new items (only if we're in a live session)
-    if (isLive && newItemIds.length > 0 && previousItemIds.size > 0) {
-      newItemIds.forEach((id) => {
-        recentlyEditedItems.add(id);
-        // Remove glow after 2 seconds
-        setTimeout(() => {
-          recentlyEditedItems.delete(id);
-          recentlyEditedItems = recentlyEditedItems; // Trigger reactivity
-        }, 2000);
-      });
-      recentlyEditedItems = recentlyEditedItems; // Trigger reactivity
+    if (isLive && previousItemIds.size > 0) {
+      let addedAny = false;
+      for (const id of currentItemIds) {
+        if (!previousItemIds.has(id)) {
+          recentlyEditedItems.add(id);
+          addedAny = true;
+          const prevTimer = glowTimers.get(id);
+          if (prevTimer) clearTimeout(prevTimer);
+          const timer = setTimeout(() => {
+            glowTimers.delete(id);
+            recentlyEditedItems.delete(id);
+            recentlyEditedItems = recentlyEditedItems; // Trigger reactivity
+          }, 2000);
+          glowTimers.set(id, timer);
+        }
+      }
+      if (addedAny) {
+        recentlyEditedItems = recentlyEditedItems; // Trigger reactivity
+      }
     }
-
     previousItemIds = currentItemIds;
   }
 
@@ -1103,6 +1192,11 @@
     return window;
   }
 
+  let touchDragScrollContainer = null;
+  let touchDragScrollBounds = null;
+  let touchDragContainerTop = 0;
+  let touchDragSlotMidpoints = [];
+
   function resetTouchDragState() {
     clearTouchDragLongPressTimer();
     stopTouchDragAutoScroll();
@@ -1115,6 +1209,10 @@
     touchDragPendingTouchId = null;
     touchDragGhostRect = null;
     touchDragTargetIndex = -1;
+    touchDragScrollContainer = null;
+    touchDragScrollBounds = null;
+    touchDragContainerTop = 0;
+    touchDragSlotMidpoints = [];
 
     if (typeof document !== "undefined") {
       document.body.classList.remove("zl-touch-dragging");
@@ -1142,21 +1240,38 @@
   function updateTouchDragPreview(clientY) {
     if (!touchDragItemId) return;
 
-    const movableItems = activeItems.filter(
-      (item) => item.id !== touchDragItemId,
-    );
-    let nextTargetIndex = movableItems.length;
+    const movableCount = Math.max(0, activeItems.length - 1);
+    let nextTargetIndex = movableCount;
 
-    for (let i = 0; i < movableItems.length; i += 1) {
-      const node = itemNodes.get(movableItems[i].id);
-      if (!node) continue;
+    // Use the container-relative slot midpoints cached at drag start so moves
+    // and auto-scroll frames perform zero getBoundingClientRect() reflows.
+    if (touchDragSlotMidpoints.length === activeItems.length) {
+      const localY = clientY - touchDragContainerTop;
+      const currentTarget =
+        touchDragTargetIndex >= 0 ? touchDragTargetIndex : movableCount;
 
-      const rect = node.getBoundingClientRect();
-      const midpointY = rect.top + rect.height / 2;
+      for (let i = 0; i < movableCount; i += 1) {
+        const visualSlot = i < currentTarget ? i : i + 1;
+        if (localY < touchDragSlotMidpoints[visualSlot]) {
+          nextTargetIndex = i;
+          break;
+        }
+      }
+    } else {
+      const movableItems = activeItems.filter(
+        (item) => item.id !== touchDragItemId,
+      );
+      for (let i = 0; i < movableItems.length; i += 1) {
+        const node = itemNodes.get(movableItems[i].id);
+        if (!node) continue;
 
-      if (clientY < midpointY) {
-        nextTargetIndex = i;
-        break;
+        const rect = node.getBoundingClientRect();
+        const midpointY = rect.top + rect.height / 2;
+
+        if (clientY < midpointY) {
+          nextTargetIndex = i;
+          break;
+        }
       }
     }
 
@@ -1171,21 +1286,21 @@
     // position is the pitch, the same contract `hover` already uses. You can
     // hear where the item has landed without looking at it.
     soundService.playAt("ratchet", nextTargetIndex, {
-      total: movableItems.length,
+      total: movableCount,
     });
   }
 
   function runTouchDragAutoScroll() {
-    const scrollContainer = getTouchDragScrollContainer();
+    const scrollContainer =
+      touchDragScrollContainer || getTouchDragScrollContainer();
 
     if (!touchDragItemId || !touchDragAutoScrollDelta || !scrollContainer) {
       touchDragAutoScrollFrame = null;
       return;
     }
 
-    const prevTop = listContainerNode
-      ? listContainerNode.getBoundingClientRect().top
-      : 0;
+    const prevScrollY =
+      scrollContainer === window ? window.scrollY : scrollContainer.scrollTop;
 
     if (scrollContainer === window) {
       window.scrollBy({
@@ -1196,9 +1311,13 @@
       scrollContainer.scrollTop += touchDragAutoScrollDelta;
     }
 
-    if (listContainerNode) {
-      touchDragStartY +=
-        listContainerNode.getBoundingClientRect().top - prevTop;
+    const nextScrollY =
+      scrollContainer === window ? window.scrollY : scrollContainer.scrollTop;
+    const scrolledBy = nextScrollY - prevScrollY;
+
+    if (scrolledBy !== 0) {
+      touchDragStartY -= scrolledBy;
+      touchDragContainerTop -= scrolledBy;
     }
 
     updateTouchDragPreview(touchDragCurrentY);
@@ -1206,13 +1325,15 @@
   }
 
   function updateTouchDragAutoScroll(clientY) {
-    const scrollContainer = getTouchDragScrollContainer();
+    const scrollContainer =
+      touchDragScrollContainer || getTouchDragScrollContainer();
     if (!scrollContainer || typeof window === "undefined") return;
 
     const scrollBounds =
-      scrollContainer === window
+      touchDragScrollBounds ||
+      (scrollContainer === window
         ? { top: 0, bottom: window.innerHeight }
-        : scrollContainer.getBoundingClientRect();
+        : scrollContainer.getBoundingClientRect());
     const topEdgeDistance = clientY - scrollBounds.top;
     const bottomEdgeDistance = scrollBounds.bottom - clientY;
     let nextDelta = 0;
@@ -1264,6 +1385,31 @@
 
     const containerRect = listContainerNode.getBoundingClientRect();
     const nodeRect = draggedNode.getBoundingClientRect();
+
+    // Cache scroll container, viewport bounds, and slot midpoints once at
+    // drag start so every touchmove and auto-scroll frame avoids getComputedStyle
+    // walks and N-row getBoundingClientRect() layout thrash.
+    touchDragScrollContainer = getTouchDragScrollContainer();
+    touchDragScrollBounds =
+      touchDragScrollContainer === window
+        ? { top: 0, bottom: window.innerHeight }
+        : touchDragScrollContainer?.getBoundingClientRect?.() || {
+            top: 0,
+            bottom: window.innerHeight,
+          };
+    touchDragContainerTop = containerRect.top;
+    const midpoints = [];
+    for (let i = 0; i < activeItems.length; i += 1) {
+      const node = itemNodes.get(activeItems[i].id);
+      if (!node) {
+        midpoints.length = 0;
+        break;
+      }
+      const r = node.getBoundingClientRect();
+      midpoints.push(r.top - containerRect.top + r.height / 2);
+    }
+    touchDragSlotMidpoints = midpoints;
+
     touchDragItemId = touchDragPendingItemId;
     touchDragGhostRect = {
       top: nodeRect.top - containerRect.top + listContainerNode.scrollTop,
@@ -1804,13 +1950,29 @@
   // nothing ever called it. This is the UI it was waiting for.
   let movingItemId = null;
 
-  $: moveTargets = allLists
-    .filter((candidate) => candidate.id !== list.id)
-    .map((candidate) => ({
-      id: candidate.id,
-      name: candidate.name || "Untitled list",
-      primary: candidate.primaryColor || candidate.color || "",
-    }));
+  let prevMoveTargetsSig = "";
+  let prevMoveTargets = [];
+
+  function computeMoveTargets(listsSnapshot, currentListId) {
+    let sig = "";
+    const next = [];
+    for (let i = 0; i < listsSnapshot.length; i += 1) {
+      const candidate = listsSnapshot[i];
+      if (candidate.id === currentListId) continue;
+      const name = candidate.name || "Untitled list";
+      const primary = candidate.primaryColor || candidate.color || "";
+      sig += `${candidate.id}\u0000${name}\u0000${primary}\u0001`;
+      next.push({ id: candidate.id, name, primary });
+    }
+    if (sig === prevMoveTargetsSig) {
+      return prevMoveTargets;
+    }
+    prevMoveTargetsSig = sig;
+    prevMoveTargets = next;
+    return next;
+  }
+
+  $: moveTargets = computeMoveTargets(allLists, list.id);
 
   // ── Share tray ─────────────────────────────────────────────────────────
   // Sharing, and nothing else. A link icon should never be where someone
@@ -2470,6 +2632,7 @@
 
   // Handle item toggle with sparkle animation
   function toggleItem(itemId, event) {
+    markRecentlyToggled(itemId);
     const itemToToggle = list.items.find((item) => item.id === itemId);
     const willCheckItem = itemToToggle && !itemToToggle.checked;
     const checkableItems = list.items.filter(isCheckableItem);
@@ -2966,18 +3129,35 @@
 
   let pullDistance = 0;
   let pullTracking = false;
+  let pullSettling = false;
+  let pullSettleTimer = null;
   let pullLocked = false;
   let pullArmed = false;
   let pullStartX = 0;
   let pullStartY = 0;
 
   $: pullProgress = Math.min(1, pullDistance / PULL_THRESHOLD);
+  $: pullActive = pullTracking || pullSettling || pullDistance > 0;
 
   function resetPullState() {
+    const hadDistance = pullDistance > 0;
     pullTracking = false;
     pullLocked = false;
     pullArmed = false;
     pullDistance = 0;
+    if (pullSettleTimer) {
+      clearTimeout(pullSettleTimer);
+      pullSettleTimer = null;
+    }
+    if (hadDistance) {
+      pullSettling = true;
+      pullSettleTimer = setTimeout(() => {
+        pullSettling = false;
+        pullSettleTimer = null;
+      }, 280);
+    } else {
+      pullSettling = false;
+    }
   }
 
   function canStartPull() {
@@ -3005,6 +3185,11 @@
     const touch = event.changedTouches[0];
     pullStartX = touch.screenX;
     pullStartY = touch.screenY;
+    if (pullSettleTimer) {
+      clearTimeout(pullSettleTimer);
+      pullSettleTimer = null;
+    }
+    pullSettling = false;
     pullTracking = true;
     pullLocked = false;
     pullArmed = false;
@@ -4345,25 +4530,31 @@
         </div>
       {/if}
 
-      <!-- The affordance IS the gesture: a ghost of the draft row grows out
+      <!-- The affordance IS the gesture: a ghost of the draft row slides out
            of the top of the list under the finger, dashed exactly like the
-           real one, so the control explains itself without a word of
-           instruction. Height comes straight off --zl-pull, so there is no
-           animation to keep in sync with the touch handler — one number
-           drives both, and they cannot drift apart. -->
+           real one, driven purely by CSS transforms (zero in-flow height
+           mutations, zero per-move list relayouts). -->
       <div
-        class="zl-pull-hint"
-        class:armed={pullArmed}
-        class:settling={!pullTracking}
-        style="--zl-pull: {pullDistance}px; --zl-pull-t: {pullProgress}"
-        aria-hidden="true"
+        class="zl-pull-stage"
+        class:pull-active={pullActive}
+        class:pull-settling={!pullTracking && pullSettling}
+        style={pullActive
+          ? `--zl-pull: ${pullDistance}px; --zl-pull-t: ${pullProgress}`
+          : ""}
       >
-        <div class="zl-pull-hint-row">
-          <span class="zl-pull-mark">+</span>
-          <span class="zl-pull-label">New item</span>
+        <div
+          class="zl-pull-hint"
+          class:armed={pullArmed}
+          class:settling={!pullTracking && pullSettling}
+          aria-hidden="true"
+        >
+          <div class="zl-pull-hint-row">
+            <span class="zl-pull-mark">+</span>
+            <span class="zl-pull-label">New item</span>
+          </div>
         </div>
-      </div>
 
+        <div class="zl-pull-content">
       {#if list.items.length > 0 || draftItemActive || remoteDrafts.length > 0 || remoteVoices.length > 0}
         <ul
           class="zl-list"
@@ -4381,19 +4572,9 @@
                 : ''}"
               class:zl-draft-item={entry.isDraft}
               class:checked={Boolean(item?.checked)}
-              class:section-divider={Boolean(
-                item &&
-                !item.checked &&
-                (/^##\s*/.test(item.text) || item.text.trim() === "---"),
-              )}
-              class:pure-divider={Boolean(
-                item &&
-                !item.checked &&
-                (item.text.trim() === "##" || item.text.trim() === "---"),
-              )}
-              class:portal-item={Boolean(
-                item && !item.checked && /^(\u2192|->)\s+/.test(item.text),
-              )}
+              class:section-divider={entry.isSection}
+              class:pure-divider={entry.isPureDivider}
+              class:portal-item={entry.isPortal}
               class:editing={entry.isDraft || editingItemId === item?.id}
               class:dragging={!entry.isDraft && draggedItemId === item?.id}
               class:drag-over={!entry.isDraft && dragOverItemId === item?.id}
@@ -4423,8 +4604,8 @@
                 duration: touchDragItemId ? 220 : 260,
                 easing: quintOut,
               }}
-              in:itemIn
-              out:itemOut
+              in:itemIn={{ id: entry.id }}
+              out:itemOut={{ id: entry.id }}
               aria-grabbed={item ? getItemGrabbedState(item.id) : undefined}
               aria-dropeffect={item ? "move" : undefined}
               role="listitem"
@@ -4582,8 +4763,8 @@
                 duration: touchDragItemId ? 220 : 260,
                 easing: quintOut,
               }}
-              in:itemIn
-              out:itemOut
+              in:itemIn={{ id: item.id }}
+              out:itemOut={{ id: item.id }}
               aria-grabbed={getItemGrabbedState(item.id)}
               aria-dropeffect="move"
               role="listitem"
@@ -4652,6 +4833,8 @@
           {/if}
         </div>
       {/if}
+        </div>
+      </div>
       {#if touchDraggedItem && touchDragGhostRect}
         {@const ghostIsSection =
           /^##\s*/.test(touchDraggedItem.text) ||

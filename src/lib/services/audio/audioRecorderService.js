@@ -107,7 +107,7 @@ class AudioRecorderService {
       }
       this.visualizerAnalyser = null;
     }
-    audioActions.setWaveformData([]);
+    audioActions.setWaveformData(null);
 
     if (this.visualizerContextRetained) {
       this.visualizerContextRetained = false;
@@ -149,7 +149,7 @@ class AudioRecorderService {
         if (!this.visualizerAnalyser) return;
 
         this.visualizerAnalyser.getByteFrequencyData(dataArray);
-        audioActions.setWaveformData(Array.from(dataArray));
+        audioActions.setWaveformData(dataArray);
         this.visualizerFrameId = requestAnimationFrame(updateWaveform);
       };
 

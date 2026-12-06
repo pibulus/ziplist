@@ -361,7 +361,7 @@
       visualizerAnalyser = null;
     }
 
-    audioActions.setWaveformData([]);
+    audioActions.setWaveformData(null);
 
     if (visualizerContextRetained) {
       visualizerContextRetained = false;
@@ -474,7 +474,7 @@
         if (!visualizerAnalyser) return;
 
         visualizerAnalyser.getByteFrequencyData(waveformBuffer);
-        audioActions.setWaveformData(Array.from(waveformBuffer));
+        audioActions.setWaveformData(waveformBuffer);
 
         // Intelligent silence / voice completion detection
         let sum = 0;

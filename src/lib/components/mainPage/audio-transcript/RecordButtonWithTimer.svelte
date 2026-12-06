@@ -8,7 +8,7 @@
   } from "$lib/constants";
   import { activeListItems } from "$lib/services/lists/listsStore";
   import {
-    waveformData,
+    getWaveformSnapshot,
     uiActions,
     soundService,
     hapticService,
@@ -35,44 +35,47 @@
   let animationFrameId = null;
   let hydrated = false;
 
-  // Compact 3-bar live voice meter fed from waveformData
-  let meterTarget = [0.22, 0.34, 0.22];
-  let meterLevels = [0.22, 0.34, 0.22];
+  // Compact 3-bar live voice meter sampled directly from the analyser buffer
+  // inside this component's rAF loop (zero store fan-out or per-frame arrays).
+  const meterTarget = [0.22, 0.34, 0.22];
+  const meterLevels = [0.22, 0.34, 0.22];
 
-  const unsubscribeWaveform = waveformData.subscribe((data) => {
-    if (data && data.length >= 6) {
-      const third = Math.max(1, Math.floor(data.length / 3));
-      const bandAvg = (start, end) => {
-        let sum = 0;
-        let count = 0;
-        for (let i = start; i < end && i < data.length; i++) {
-          sum += data[i] || 0;
-          count++;
-        }
-        return count > 0 ? sum / count : 0;
-      };
-      const b0 = Math.min(1, Math.max(0.2, bandAvg(0, third) / 110));
-      const b1 = Math.min(1, Math.max(0.28, bandAvg(third, third * 2) / 95));
-      const b2 = Math.min(
-        1,
-        Math.max(0.2, bandAvg(third * 2, data.length) / 110),
-      );
-      meterTarget = [b0, b1, b2];
-      startMeterLoop();
-    } else if (!recording) {
-      meterTarget = [0.22, 0.34, 0.22];
+  function bandAvg(data, start, end) {
+    let sum = 0;
+    let count = 0;
+    for (let i = start; i < end && i < data.length; i += 1) {
+      sum += data[i] || 0;
+      count += 1;
     }
-  });
+    return count > 0 ? sum / count : 0;
+  }
 
   function updateMeter() {
     if (!recording) {
+      meterTarget[0] = 0.22;
+      meterTarget[1] = 0.34;
+      meterTarget[2] = 0.22;
       animationFrameId = null;
       return;
     }
 
-    meterLevels = meterLevels.map(
-      (prev, i) => prev * 0.68 + meterTarget[i] * 0.32,
-    );
+    const data = getWaveformSnapshot();
+    if (data && data.length >= 6) {
+      const third = Math.max(1, Math.floor(data.length / 3));
+      meterTarget[0] = Math.min(1, Math.max(0.2, bandAvg(data, 0, third) / 110));
+      meterTarget[1] = Math.min(
+        1,
+        Math.max(0.28, bandAvg(data, third, third * 2) / 95),
+      );
+      meterTarget[2] = Math.min(
+        1,
+        Math.max(0.2, bandAvg(data, third * 2, data.length) / 110),
+      );
+    }
+
+    meterLevels[0] = meterLevels[0] * 0.68 + meterTarget[0] * 0.32;
+    meterLevels[1] = meterLevels[1] * 0.68 + meterTarget[1] * 0.32;
+    meterLevels[2] = meterLevels[2] * 0.68 + meterTarget[2] * 0.32;
 
     if (recordButtonElement) {
       recordButtonElement.style.setProperty(
@@ -141,7 +144,6 @@
   });
 
   onDestroy(() => {
-    if (unsubscribeWaveform) unsubscribeWaveform();
     if (animationFrameId) cancelAnimationFrame(animationFrameId);
     if (unsubscribeItems) unsubscribeItems();
     clearPressAnimationTimeout();
