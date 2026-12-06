@@ -1,4 +1,4 @@
-import { get } from "svelte/store";
+import { get, writable } from "svelte/store";
 import {
   audioState,
   audioActions,
@@ -22,6 +22,28 @@ const AUDIO_CAPTURE_CONSTRAINTS = {
   },
 };
 const RECORDER_CHUNK_INTERVAL_MS = 1000;
+const SILENCE_ENERGY_THRESHOLD = 14;
+const SILENCE_AFTER_SPEECH_MS = 3500;
+const DEAD_AIR_TIMEOUT_MS = 7000;
+
+export const recorderUiState = writable({
+  isStartingRecording: false,
+  hasRetryBlob: false,
+  isRetrying: false,
+});
+
+function landedNothing(result) {
+  const count = (key) =>
+    Array.isArray(result?.[key]) ? result[key].length : 0;
+  return (
+    count("items") === 0 && count("complete") === 0 && count("commands") === 0
+  );
+}
+
+function announceItemsLanded() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("ziplist-items-landed"));
+}
 
 class AudioRecorderService {
   constructor() {
@@ -37,10 +59,12 @@ class AudioRecorderService {
     this.sessionToken = 0;
     this.recordingLiveListId = null;
     this.retryAudioBlob = null;
+    this.isRetrying = false;
     this.holdReleasedWhilePending = false;
     this.holdPendingExpiry = null;
     this.discardingCurrentTake = false;
     this.isHolding = false;
+    this.onItemsLandedCallback = null;
 
     audioState.subscribe((state) => {
       if (
@@ -51,6 +75,23 @@ class AudioRecorderService {
         this.stopActiveRecording();
       }
     });
+  }
+
+  syncUiState() {
+    recorderUiState.set({
+      isStartingRecording: this.isStartingRecording,
+      hasRetryBlob: Boolean(this.retryAudioBlob),
+      isRetrying: this.isRetrying,
+    });
+  }
+
+  setHooks({ onItemsLanded = null } = {}) {
+    this.onItemsLandedCallback = onItemsLanded;
+  }
+
+  setRetryAudioBlob(blob) {
+    this.retryAudioBlob = blob || null;
+    this.syncUiState();
   }
 
   isStartableAudioState(state) {
@@ -137,19 +178,54 @@ class AudioRecorderService {
 
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
-      analyser.fftSize = 64;
+      analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.8;
       source.connect(analyser);
       this.visualizerSource = source;
       this.visualizerAnalyser = analyser;
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      let hasSpoken = false;
+      let lastSpeechTimestamp = Date.now();
+      const recordingStartTimestamp = lastSpeechTimestamp;
 
       const updateWaveform = () => {
         if (!this.visualizerAnalyser) return;
 
         this.visualizerAnalyser.getByteFrequencyData(dataArray);
         audioActions.setWaveformData(dataArray);
+
+        // Intelligent silence / voice completion detection
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i += 1) {
+          sum += dataArray[i];
+        }
+        const avg = sum / dataArray.length;
+        const now = Date.now();
+
+        if (avg > SILENCE_ENERGY_THRESHOLD) {
+          hasSpoken = true;
+          lastSpeechTimestamp = now;
+        }
+
+        // Only auto-stop if not physically held down in walkie-talkie mode
+        if (
+          !this.isHolding &&
+          this.mediaRecorder &&
+          this.mediaRecorder.state === "recording"
+        ) {
+          const silenceAfterSpeech =
+            hasSpoken && now - lastSpeechTimestamp > SILENCE_AFTER_SPEECH_MS;
+          const deadAirTimeout =
+            !hasSpoken &&
+            now - recordingStartTimestamp > DEAD_AIR_TIMEOUT_MS;
+
+          if (silenceAfterSpeech || deadAirTimeout) {
+            this.stopActiveRecording();
+            return;
+          }
+        }
+
         this.visualizerFrameId = requestAnimationFrame(updateWaveform);
       };
 
@@ -187,6 +263,48 @@ class AudioRecorderService {
     this.audioChunks = [];
     this.isStartingRecording = false;
     this.isStoppingRecording = false;
+    this.syncUiState();
+  }
+
+  /**
+   * Silent teardown for route/component unmount: cancels pending getUserMedia,
+   * detaches recorder callbacks so no stale transcription runs, stops mic tracks,
+   * and releases wake lock without playing UI close chimes.
+   */
+  teardown() {
+    this.sessionToken += 1;
+    this.isHolding = false;
+    this.holdReleasedWhilePending = false;
+    if (this.holdPendingExpiry) {
+      clearTimeout(this.holdPendingExpiry);
+      this.holdPendingExpiry = null;
+    }
+
+    if (this.mediaRecorder) {
+      this.mediaRecorder.onstart = null;
+      this.mediaRecorder.ondataavailable = null;
+      this.mediaRecorder.onstop = null;
+      this.mediaRecorder.onerror = null;
+
+      if (this.mediaRecorder.state !== "inactive") {
+        try {
+          this.mediaRecorder.stop();
+        } catch (error) {
+          console.warn("Error stopping recorder during teardown:", error);
+        }
+      }
+    }
+
+    this.discardingCurrentTake = false;
+    this.resetRecordingSession();
+    const state = get(audioState).state;
+    if (
+      state === AudioStates.RECORDING ||
+      state === AudioStates.REQUESTING_PERMISSIONS ||
+      state === AudioStates.STOPPING
+    ) {
+      audioActions.updateState(AudioStates.IDLE);
+    }
   }
 
   handleHoldStart() {
@@ -281,6 +399,7 @@ class AudioRecorderService {
       }
 
       this.isStartingRecording = true;
+      this.syncUiState();
       const sessionToken = ++this.sessionToken;
       uiActions.clearErrorMessage();
       uiActions.setPermissionError(false);
@@ -292,6 +411,7 @@ class AudioRecorderService {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           console.error("getUserMedia not supported on this browser!");
           this.isStartingRecording = false;
+          this.syncUiState();
           soundService.error({ force: true });
           audioActions.updateState(
             AudioStates.ERROR,
@@ -314,6 +434,7 @@ class AudioRecorderService {
         if (sessionToken !== this.sessionToken) {
           this.stopStream(stream);
           this.isStartingRecording = false;
+          this.syncUiState();
           return;
         }
 
@@ -326,6 +447,7 @@ class AudioRecorderService {
         recorder.onstart = () => {
           this.isStartingRecording = false;
           this.isStoppingRecording = false;
+          this.syncUiState();
           audioActions.updateState(AudioStates.RECORDING);
           this.recordingLiveListId = this.getActiveLiveListId();
           this.broadcastLiveVoiceActivity({
@@ -387,14 +509,22 @@ class AudioRecorderService {
             const transcriptionResult =
               await transcriptionService.transcribeAudio(audioBlob);
             this.playTranscriptionCue(transcriptionResult);
-            this.retryAudioBlob = null;
+
+            if (landedNothing(transcriptionResult)) {
+              // Hold the audio so "Try again" can re-run the same take.
+              this.setRetryAudioBlob(audioBlob);
+            } else {
+              this.setRetryAudioBlob(null);
+              announceItemsLanded();
+              this.onItemsLandedCallback?.();
+            }
           } catch (transcriptionError) {
             console.error(
               "Transcription failed in onstop:",
               transcriptionError,
             );
             soundService.error({ force: true });
-            this.retryAudioBlob = audioBlob;
+            this.setRetryAudioBlob(audioBlob);
           } finally {
             this.resetRecordingSession();
             if (get(audioState).state === AudioStates.PROCESSING) {
@@ -437,44 +567,91 @@ class AudioRecorderService {
       } catch (err) {
         this.isStartingRecording = false;
         this.isStoppingRecording = false;
+        this.stopStream(stream);
         this.resetRecordingSession();
+        console.error(
+          "Error starting recording (getUserMedia or MediaRecorder setup):",
+          err,
+        );
+        soundService.error({ force: true });
 
         if (
           err.name === "NotAllowedError" ||
           err.name === "PermissionDeniedError"
         ) {
-          soundService.error({ force: true });
           audioActions.updateState(AudioStates.PERMISSION_DENIED);
           uiActions.setPermissionError(true);
           uiActions.setErrorMessage(
-            "Microphone permission was denied. Enable it in your browser settings to record.",
+            "Microphone access needs a quick settings change before recording.",
           );
+        } else if (
+          err.name === "NotFoundError" ||
+          err.name === "DevicesNotFoundError"
+        ) {
+          audioActions.updateState(AudioStates.NO_INPUT_DETECTED);
+          uiActions.setPermissionError(false);
+          uiActions.setErrorMessage("ZipList needs a microphone before recording.");
         } else {
-          soundService.error({ force: true });
           audioActions.updateState(AudioStates.ERROR, err.message);
+          uiActions.setPermissionError(false);
           uiActions.setErrorMessage(
-            "Couldn't access the microphone. Check your audio settings.",
+            err.message || "Recording needs one more try.",
           );
         }
       }
     }
   }
 
-  playTranscriptionCue(result) {
-    const rawText = typeof result === "string" ? result : result?.text || "";
-    const items = Array.isArray(result?.items) ? result.items : [];
-    const commands = Array.isArray(result?.commands) ? result.commands : [];
-    const complete = Array.isArray(result?.complete) ? result.complete : [];
+  async retryLastTranscription() {
+    if (!this.retryAudioBlob || this.isRetrying || get(isTranscribing)) return;
 
-    if (
-      items.length > 0 ||
-      commands.length > 0 ||
-      complete.length > 0 ||
-      rawText.trim().length > 0
-    ) {
+    this.isRetrying = true;
+    const blob = this.retryAudioBlob;
+    this.retryAudioBlob = null;
+    this.syncUiState();
+    soundService.select();
+
+    try {
+      const result = await transcriptionService.transcribeAudio(blob);
+      this.playTranscriptionCue(result);
+      if (landedNothing(result)) {
+        this.retryAudioBlob = blob;
+      } else {
+        announceItemsLanded();
+        this.onItemsLandedCallback?.();
+      }
+    } catch (error) {
+      console.error("Retry transcription failed:", error);
+      this.retryAudioBlob = blob;
+      soundService.error({ force: true });
+    } finally {
+      this.isRetrying = false;
+      this.syncUiState();
+      if (get(audioState).state === AudioStates.PROCESSING) {
+        audioActions.updateState(AudioStates.IDLE);
+      }
+    }
+  }
+
+  dismissRetry() {
+    this.setRetryAudioBlob(null);
+    soundService.close();
+  }
+
+  playTranscriptionCue(result) {
+    const addedCount = Array.isArray(result?.items) ? result.items.length : 0;
+    const completedCount = Array.isArray(result?.complete)
+      ? result.complete.length
+      : 0;
+
+    if (addedCount > 0 && completedCount > 0) {
+      soundService.complete({ force: true });
+    } else if (completedCount > 0) {
+      soundService.check({ force: true });
+    } else if (addedCount > 0) {
       soundService.add({ force: true });
     } else {
-      soundService.locked({ force: true });
+      soundService.select();
     }
   }
 }

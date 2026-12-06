@@ -827,13 +827,8 @@
 .zl-list {
   list-style: none;
   /* Top padding + matching negative margin = paint headroom that costs
-     zero layout. content-visibility:auto (below) implies contain:paint,
-     which clips at this box exactly like overflow:hidden — and the first
-     item sits flush at the top edge, so .zl-item:hover's translateY(-3px)
-     lift and its upward shadow spill were being sliced off. Every item
-     below the first looked fine, which is what made it read as "only the
-     top one clips". The gutter gives the lift somewhere to paint; the
-     negative margin means nothing shifts. */
+     zero layout, keeping the first item's hover lift and upward shadow spill
+     from clipping against the pull-stage edge. */
   padding: 14px 0 0;
   margin: -14px 0 0;
   /* Leave a beat before the entry bar, including on a single-item list. */
@@ -1051,6 +1046,11 @@
 }
 
 .zl-item.checked {
+  /* Completed rows are non-draggable and sit below the active block, so
+     skipping offscreen layout & paint here cuts long-list scroll/render cost
+     without interfering with active-list drag or FLIP geometry. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
   opacity: var(--zl-item-checked-opacity, 0.75);
   background: color-mix(in srgb, var(--zl-item-accent, #ffcc33) 6%, #fffef7);
   border-color: color-mix(

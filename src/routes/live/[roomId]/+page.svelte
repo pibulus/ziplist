@@ -146,7 +146,7 @@
   });
 
   onDestroy(() => {
-    audioRecorderService.discardActiveRecording();
+    audioRecorderService.teardown();
     if (typeof window !== "undefined") {
       window.removeEventListener("ziplist-open-qr", handleOpenQr);
     }

@@ -532,7 +532,13 @@
     return timer;
   }
 
+  let itemConfettiTimer = null;
+
   function clearCelebrationTimers() {
+    if (itemConfettiTimer) {
+      clearTimeout(itemConfettiTimer);
+      itemConfettiTimer = null;
+    }
     celebrationTimers.forEach((timer) => clearTimeout(timer));
     celebrationTimers.clear();
   }
@@ -2549,7 +2555,7 @@
   let lastCheckAt = 0;
   let checkStreak = 0;
 
-  async function celebrate(tier, origin) {
+  async function fireConfetti(tier, origin) {
     if (prefersReducedMotion || typeof window === "undefined") return;
     const colors = [
       list.primaryColor || "#62c9e8",
@@ -2628,6 +2634,25 @@
     } catch (error) {
       console.warn("Confetti unavailable:", error);
     }
+  }
+
+  function celebrate(tier, origin) {
+    if (prefersReducedMotion || typeof window === "undefined") return;
+    // Collapse rapid-fire item check bursts onto one volley so 6 ticks in a
+    // second don't stack 6 concurrent canvas-confetti rAF loops.
+    if (tier === "item") {
+      if (itemConfettiTimer) clearTimeout(itemConfettiTimer);
+      itemConfettiTimer = setTimeout(() => {
+        itemConfettiTimer = null;
+        void fireConfetti("item", origin);
+      }, 120);
+      return;
+    }
+    if (itemConfettiTimer) {
+      clearTimeout(itemConfettiTimer);
+      itemConfettiTimer = null;
+    }
+    void fireConfetti(tier, origin);
   }
 
   // Handle item toggle with sparkle animation

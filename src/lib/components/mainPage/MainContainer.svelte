@@ -7,9 +7,8 @@
   import { geminiService } from "$lib/services/transcription/geminiService";
   import { modalService } from "$lib/services/modals";
   import { wireTypewriterGlobally } from "$lib/services/infrastructure/typewriterWiring";
-  import { transcriptionService } from "$lib/services/transcription/transcriptionService.js";
   import { firstVisitService } from "$lib/services/first-visit";
-  import { pwaService, wakeLockService } from "$lib/services/pwa";
+  import { pwaService } from "$lib/services/pwa";
   import {
     isRecording,
     isTranscribing,
@@ -21,28 +20,22 @@
     uiActions,
   } from "$lib/services/infrastructure/stores.js";
   import { AudioStates } from "$lib/services/audio/audioStates.js";
+  import {
+    audioRecorderService,
+    recorderUiState,
+  } from "$lib/services/audio/audioRecorderService.js";
   import { PageLayout } from "$lib/components/layout";
   import { listFirstMode } from "$lib";
   import { listsStore } from "$lib/services/lists/listsStore";
   import { soundService } from "$lib/services/infrastructure/soundService";
-  import { hapticService } from "$lib/services/infrastructure/hapticService";
   import SwipeableLists from "../list/SwipeableLists.svelte";
   import SavedSharedLists from "../list/SavedSharedLists.svelte";
   import PermissionError from "./audio-transcript/PermissionError.svelte";
   import RecordButtonWithTimer from "./audio-transcript/RecordButtonWithTimer.svelte";
   import { fade } from "svelte/transition";
-  import * as liveListsService from "$lib/services/realtime/liveListsService";
 
   import { AboutModal, IntroModal } from "./modals";
 
-  const AUDIO_CAPTURE_CONSTRAINTS = {
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-  };
-  const RECORDER_CHUNK_INTERVAL_MS = 1000;
   const LAUNCH_RECORD_ACTION = "record";
 
   // Lazy load settings modal - only import when needed
@@ -66,76 +59,10 @@
   };
 
   let speechModelPreloaded = false;
-  let mediaRecorder = null;
-  let activeStream = null;
-  let audioChunks = [];
-  let isStartingRecording = false;
-  let isStoppingRecording = false;
   let preloadCleanup = null;
-  let visualizerSource = null;
-  let visualizerAnalyser = null;
-  let visualizerFrameId = null;
-  let visualizerContextRetained = false;
-  let tornDown = false;
-  let recordingSessionToken = 0;
   let settingsModalPreloadTimeout = null;
   let autoRecordTimeout = null;
   let postTranscriptionScrollTimeout = null;
-  let recordingLiveListId = null;
-
-  function stopStream(stream) {
-    stream?.getTracks().forEach((track) => track.stop());
-  }
-
-  function getActiveLiveListId() {
-    const activeListId = get(listsStore).activeListId;
-    return activeListId && liveListsService.isLive(activeListId)
-      ? activeListId
-      : null;
-  }
-
-  function broadcastLiveVoiceActivity(data) {
-    if (!recordingLiveListId) return;
-    liveListsService.broadcastVoiceActivity(recordingLiveListId, data);
-  }
-
-  function clearLiveVoiceActivity() {
-    if (!recordingLiveListId) return;
-
-    liveListsService.broadcastVoiceActivity(recordingLiveListId, {
-      active: false,
-    });
-    recordingLiveListId = null;
-  }
-
-  function resetRecordingSession() {
-    clearLiveVoiceActivity();
-    stopWaveformMonitoring();
-    wakeLockService.release();
-    stopStream(activeStream);
-    activeStream = null;
-    mediaRecorder = null;
-    audioChunks = [];
-    isStartingRecording = false;
-    isStoppingRecording = false;
-  }
-
-  function getRecorderOptions() {
-    if (
-      typeof MediaRecorder === "undefined" ||
-      !MediaRecorder.isTypeSupported
-    ) {
-      return {};
-    }
-
-    const supportedMimeType = [
-      "audio/webm;codecs=opus",
-      "audio/webm",
-      "audio/mp4",
-    ].find((mimeType) => MediaRecorder.isTypeSupported(mimeType));
-
-    return supportedMimeType ? { mimeType: supportedMimeType } : {};
-  }
 
   // Modal functions
   function showAboutModal() {
@@ -337,94 +264,6 @@
     }, 100);
   }
 
-  function stopWaveformMonitoring() {
-    if (visualizerFrameId) {
-      cancelAnimationFrame(visualizerFrameId);
-      visualizerFrameId = null;
-    }
-
-    if (visualizerSource) {
-      try {
-        visualizerSource.disconnect();
-      } catch {
-        // Ignore already-disconnected source nodes.
-      }
-      visualizerSource = null;
-    }
-
-    if (visualizerAnalyser) {
-      try {
-        visualizerAnalyser.disconnect();
-      } catch {
-        // Ignore already-disconnected analyser nodes.
-      }
-      visualizerAnalyser = null;
-    }
-
-    audioActions.setWaveformData(null);
-
-    if (visualizerContextRetained) {
-      visualizerContextRetained = false;
-      soundService.releaseContext();
-    }
-  }
-
-  function isStartableAudioState(state) {
-    return [
-      AudioStates.IDLE,
-      AudioStates.ERROR,
-      AudioStates.PERMISSION_DENIED,
-      AudioStates.NO_INPUT_DETECTED,
-    ].includes(state);
-  }
-
-  let discardingCurrentTake = false;
-
-  function stopActiveRecording() {
-    if (isStoppingRecording) return;
-    isStoppingRecording = true;
-    recordingSessionToken += 1;
-    soundService.stopRecording({ force: true });
-
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      audioActions.updateState(AudioStates.STOPPING);
-      mediaRecorder.stop();
-      wakeLockService.release();
-      return;
-    }
-
-    resetRecordingSession();
-    audioActions.updateState(AudioStates.IDLE);
-  }
-
-  function discardActiveRecording() {
-    if (isStoppingRecording) return;
-    discardingCurrentTake = true;
-    isStoppingRecording = true;
-    recordingSessionToken += 1;
-    isHolding = false;
-    holdReleasedWhilePending = false;
-    soundService.close({ force: true });
-    hapticService.impact("light");
-
-    if (mediaRecorder && mediaRecorder.state !== "inactive") {
-      audioActions.updateState(AudioStates.STOPPING);
-      try {
-        mediaRecorder.stop();
-      } catch {
-        discardingCurrentTake = false;
-        resetRecordingSession();
-        audioActions.updateState(AudioStates.IDLE);
-      }
-      wakeLockService.release();
-      return;
-    }
-
-    discardingCurrentTake = false;
-    resetRecordingSession();
-    audioActions.updateState(AudioStates.IDLE);
-  }
-
   function closePermissionError() {
     soundService.close();
     uiActions.setPermissionError(false);
@@ -435,174 +274,33 @@
     }
   }
 
-  async function startWaveformMonitoring(stream, sessionToken) {
-    stopWaveformMonitoring();
-
-    const context = soundService.getSharedContext();
-    if (!context) return;
-
-    try {
-      soundService.retainContext();
-      visualizerContextRetained = true;
-
-      if (context.state === "suspended") {
-        // Never block recording startup on resume(); iOS may suspend after getUserMedia.
-        context.resume?.().catch(() => {});
-      }
-
-      if (tornDown || sessionToken !== recordingSessionToken) {
-        stopWaveformMonitoring();
-        return;
-      }
-
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 128;
-      source.connect(analyser);
-      visualizerSource = source;
-      visualizerAnalyser = analyser;
-
-      const waveformBuffer = new Uint8Array(
-        visualizerAnalyser.frequencyBinCount,
-      );
-
-      let hasSpoken = false;
-      let lastSpeechTimestamp = Date.now();
-      let recordingStartTimestamp = Date.now();
-
-      const pumpWaveform = () => {
-        if (!visualizerAnalyser) return;
-
-        visualizerAnalyser.getByteFrequencyData(waveformBuffer);
-        audioActions.setWaveformData(waveformBuffer);
-
-        // Intelligent silence / voice completion detection
-        let sum = 0;
-        for (let i = 0; i < waveformBuffer.length; i++) {
-          sum += waveformBuffer[i];
-        }
-        const avg = sum / waveformBuffer.length;
-
-        const now = Date.now();
-        // Energy threshold: avg > 14 marks intentional speech above room tone
-        if (avg > 14) {
-          hasSpoken = true;
-          lastSpeechTimestamp = now;
-        }
-
-        // Only auto-stop if not physically held down in walkie-talkie mode
-        if (
-          !isHolding &&
-          mediaRecorder &&
-          mediaRecorder.state === "recording"
-        ) {
-          const silenceAfterSpeech =
-            hasSpoken && now - lastSpeechTimestamp > 3500;
-          const deadAirTimeout =
-            !hasSpoken && now - recordingStartTimestamp > 7000;
-
-          if (silenceAfterSpeech || deadAirTimeout) {
-            stopActiveRecording();
-            return;
-          }
-        }
-
-        visualizerFrameId = requestAnimationFrame(pumpWaveform);
-      };
-
-      pumpWaveform();
-    } catch (error) {
-      console.warn("Waveform monitoring unavailable:", error);
-      stopWaveformMonitoring();
-    }
+  function handleToggleRecording() {
+    void audioRecorderService.toggleRecording();
   }
 
-  function playTranscriptionResultCue(result) {
-    const addedCount = Array.isArray(result?.items) ? result.items.length : 0;
-    const completedCount = Array.isArray(result?.complete)
-      ? result.complete.length
-      : 0;
-
-    if (addedCount > 0 && completedCount > 0) {
-      soundService.complete({ force: true });
-    } else if (completedCount > 0) {
-      soundService.check({ force: true });
-    } else if (addedCount > 0) {
-      soundService.add({ force: true });
-    } else {
-      soundService.select();
-    }
+  function discardActiveRecording() {
+    audioRecorderService.discardActiveRecording();
   }
 
-  // ── Second chances ─────────────────────────────────────────────────────
-  // A recording that lands nothing is usually a fine recording with a bad
-  // parse, so the offer is to run the SAME audio again rather than making
-  // someone say it all twice. The blob is held only until the next take.
-  let retryAudioBlob = null;
-  let isRetrying = false;
-
-  // Tell the mascot the work paid off. Only fires when something actually
-  // arrived, so the hop always means "your list grew".
-  function announceItemsLanded() {
-    if (!browser) return;
-    window.dispatchEvent(new CustomEvent("ziplist-items-landed"));
+  function handleHoldStart() {
+    audioRecorderService.handleHoldStart();
   }
 
-  // The one definition of "that take did nothing". listsService used to keep
-  // a second, subtly different one and fire its own notice from it — two
-  // messages for one event, and they disagreed: this check ignored commands,
-  // so saying "clear the list" worked AND raised a "nothing came out" card.
-  function landedNothing(result) {
-    const count = (key) =>
-      Array.isArray(result?.[key]) ? result[key].length : 0;
-    return (
-      count("items") === 0 && count("complete") === 0 && count("commands") === 0
-    );
+  function handleHoldEnd() {
+    audioRecorderService.handleHoldEnd();
   }
 
-  async function retryLastTranscription() {
-    if (!retryAudioBlob || isRetrying || $isTranscribing) return;
-
-    isRetrying = true;
-    const blob = retryAudioBlob;
-    retryAudioBlob = null;
-    soundService.select();
-
-    try {
-      const result = await transcriptionService.transcribeAudio(blob);
-      playTranscriptionResultCue(result);
-      if (landedNothing(result)) {
-        retryAudioBlob = blob;
-      } else {
-        announceItemsLanded();
-        schedulePostTranscriptionScroll();
-      }
-    } catch (error) {
-      console.error("Retry transcription failed:", error);
-      retryAudioBlob = blob;
-      soundService.error({ force: true });
-    } finally {
-      isRetrying = false;
-      if (get(audioState).state === AudioStates.PROCESSING) {
-        audioActions.updateState(AudioStates.IDLE);
-      }
-    }
+  function retryLastTranscription() {
+    void audioRecorderService.retryLastTranscription();
   }
 
   function dismissRetry() {
-    retryAudioBlob = null;
-    soundService.close();
+    audioRecorderService.dismissRetry();
   }
 
   let unwireTypewriter = null;
 
   onDestroy(() => {
-    tornDown = true;
-    recordingSessionToken += 1;
-    if (holdPendingExpiry) {
-      clearTimeout(holdPendingExpiry);
-      holdPendingExpiry = null;
-    }
     if (typeof unwireTypewriter === "function") {
       unwireTypewriter();
     }
@@ -621,23 +319,8 @@
     }
 
     clearPostTranscriptionScroll();
-
-    if (mediaRecorder) {
-      mediaRecorder.onstart = null;
-      mediaRecorder.ondataavailable = null;
-      mediaRecorder.onstop = null;
-      mediaRecorder.onerror = null;
-
-      if (mediaRecorder.state !== "inactive") {
-        try {
-          mediaRecorder.stop();
-        } catch (error) {
-          console.warn("Error stopping recorder during teardown:", error);
-        }
-      }
-    }
-
-    resetRecordingSession();
+    audioRecorderService.setHooks({ onItemsLanded: null });
+    audioRecorderService.teardown();
     firstVisitService.cancelPendingIntroModal();
     modalService.cleanup();
     pwaService.cleanup();
@@ -652,266 +335,11 @@
     }
   });
 
-  // Handle toggle recording
-  // ── Push-to-talk (hybrid) ─────────────────────────────────────────────
-  // Hold past 250ms = walkie-talkie: start on hold, stop on release. The
-  // permission trap: on a first-ever hold, getUserMedia's dialog appears
-  // mid-press and the user releases to tap "Allow" — so a release while
-  // the start is still pending only auto-stops if the recording goes live
-  // within a beat (a fast-start race); a long pend (permission flow)
-  // gracefully degrades to toggle semantics and the user taps to stop.
-  let holdReleasedWhilePending = false;
-  let holdPendingExpiry = null;
-  let isHolding = false;
-
-  function handleHoldStart() {
-    isHolding = true;
-    hapticService.impact("medium");
-    if (!$isRecording) handleToggleRecording();
-  }
-
-  function handleHoldEnd() {
-    isHolding = false;
-    if ($isRecording) {
-      stopActiveRecording();
-      return;
-    }
-    if (isStartingRecording) {
-      holdReleasedWhilePending = true;
-      if (holdPendingExpiry) clearTimeout(holdPendingExpiry);
-      holdPendingExpiry = setTimeout(() => {
-        holdReleasedWhilePending = false;
-      }, 1200);
-    }
-  }
-
-  $: if (holdReleasedWhilePending && $isRecording) {
-    holdReleasedWhilePending = false;
-    if (holdPendingExpiry) clearTimeout(holdPendingExpiry);
-    stopActiveRecording();
-  }
-
-  async function handleToggleRecording() {
-    if ($isRecording) {
-      stopActiveRecording();
-    } else {
-      if (
-        isStartingRecording ||
-        $isTranscribing ||
-        !isStartableAudioState($audioState.state)
-      ) {
-        soundService.locked();
-        return;
-      }
-
-      // Guard against rapid double-taps spawning multiple streams
-      isStartingRecording = true;
-      const sessionToken = ++recordingSessionToken;
-      uiActions.clearErrorMessage();
-      uiActions.setPermissionError(false);
-
-      audioChunks = []; // Clear previous chunks
-
-      let stream = null;
-
-      try {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          console.error("getUserMedia not supported on this browser!");
-          isStartingRecording = false;
-          soundService.error({ force: true });
-          audioActions.updateState(
-            AudioStates.ERROR,
-            "getUserMedia is not supported.",
-          );
-          uiActions.setErrorMessage(
-            "Voice recording needs a browser with microphone support.",
-          );
-          return;
-        }
-
-        soundService.startRecording({ force: true });
-        audioActions.updateState(AudioStates.REQUESTING_PERMISSIONS);
-        stream = await navigator.mediaDevices.getUserMedia(
-          AUDIO_CAPTURE_CONSTRAINTS,
-        );
-
-        // Teardown or cancellation landed while getUserMedia was pending:
-        // release the mic tracks immediately so we never orphan a hot recorder.
-        if (tornDown || sessionToken !== recordingSessionToken) {
-          stopStream(stream);
-          isStartingRecording = false;
-          return;
-        }
-
-        activeStream = stream;
-
-        const recorderOptions = getRecorderOptions();
-        const recorder = new MediaRecorder(stream, recorderOptions);
-        mediaRecorder = recorder;
-
-        recorder.onstart = () => {
-          isStartingRecording = false;
-          isStoppingRecording = false;
-          audioActions.updateState(AudioStates.RECORDING);
-          recordingLiveListId = getActiveLiveListId();
-          broadcastLiveVoiceActivity({
-            active: true,
-            stage: "recording",
-          });
-        };
-
-        recorder.ondataavailable = (event) => {
-          if (event.data.size > 0) {
-            audioChunks.push(event.data);
-          }
-        };
-
-        recorder.onstop = async () => {
-          if (discardingCurrentTake) {
-            discardingCurrentTake = false;
-            audioChunks = [];
-            resetRecordingSession();
-            audioActions.updateState(AudioStates.IDLE);
-            uiActions.setScreenReaderMessage("Recording discarded.");
-            return;
-          }
-
-          audioActions.updateState(AudioStates.PROCESSING); // Indicate processing starts
-          broadcastLiveVoiceActivity({
-            active: true,
-            stage: "transcribing",
-          });
-          isStoppingRecording = false;
-          stopWaveformMonitoring();
-          wakeLockService.release();
-          stopStream(stream);
-          if (activeStream === stream) {
-            activeStream = null;
-          }
-
-          const audioBlob = new Blob(audioChunks, {
-            type: recorder.mimeType || recorderOptions.mimeType || "audio/webm",
-          });
-          audioChunks = [];
-
-          try {
-            if (audioBlob.size === 0) {
-              // Silence here read as the app ignoring you. Say what happened.
-              audioActions.updateState(AudioStates.IDLE);
-              soundService.locked({ force: true });
-              uiActions.setErrorMessage(
-                "That take came through empty. Check the mic and give it another go.",
-              );
-              return;
-            }
-
-            const transcriptionResult =
-              await transcriptionService.transcribeAudio(audioBlob);
-            playTranscriptionResultCue(transcriptionResult);
-
-            if (landedNothing(transcriptionResult)) {
-              // Hold the audio so "Try again" can re-run the same take.
-              retryAudioBlob = audioBlob;
-            } else {
-              retryAudioBlob = null;
-              announceItemsLanded();
-              // Auto-scroll to lists after successful transcription to show new items
-              schedulePostTranscriptionScroll();
-            }
-          } catch (transcriptionError) {
-            console.error(
-              "Transcription failed in onstop:",
-              transcriptionError,
-            );
-            soundService.error({ force: true });
-            retryAudioBlob = audioBlob;
-          } finally {
-            resetRecordingSession();
-            if (get(audioState).state === AudioStates.PROCESSING) {
-              audioActions.updateState(AudioStates.IDLE);
-            }
-          }
-        };
-
-        recorder.onerror = (event) => {
-          isStartingRecording = false;
-          isStoppingRecording = false;
-          console.error("MediaRecorder error:", event.error);
-          soundService.error({ force: true });
-          audioActions.updateState(
-            AudioStates.ERROR,
-            event.error.message || "MediaRecorder error",
-          );
-          uiActions.setErrorMessage(`Recording error: ${event.error.name}`);
-          resetRecordingSession();
-        };
-
-        recorder.start(RECORDER_CHUNK_INTERVAL_MS);
-
-        // Start visualizer and wake lock after recorder.start() and non-blocking,
-        // so an iOS suspended AudioContext can never stall recording start and
-        // a wake lock can never outlive a torn-down session.
-        void startWaveformMonitoring(stream, sessionToken);
-        wakeLockService
-          .request()
-          .then(() => {
-            if (
-              tornDown ||
-              sessionToken !== recordingSessionToken ||
-              !mediaRecorder ||
-              mediaRecorder.state === "inactive"
-            ) {
-              wakeLockService.release();
-            }
-          })
-          .catch(() => {});
-      } catch (err) {
-        isStartingRecording = false;
-        isStoppingRecording = false;
-        stopWaveformMonitoring();
-        wakeLockService.release();
-        stopStream(stream);
-        if (activeStream === stream) {
-          activeStream = null;
-        }
-        mediaRecorder = null;
-        audioChunks = [];
-        console.error(
-          "Error starting recording (getUserMedia or MediaRecorder setup):",
-          err,
-        );
-        soundService.error({ force: true });
-        let errorMessage = "Recording needs one more try.";
-        if (
-          err.name === "NotAllowedError" ||
-          err.name === "PermissionDeniedError"
-        ) {
-          audioActions.updateState(AudioStates.PERMISSION_DENIED);
-          uiActions.setPermissionError(true);
-          errorMessage =
-            "Microphone access needs a quick settings change before recording.";
-        } else if (
-          err.name === "NotFoundError" ||
-          err.name === "DevicesNotFoundError"
-        ) {
-          audioActions.updateState(AudioStates.NO_INPUT_DETECTED);
-          uiActions.setPermissionError(false);
-          errorMessage = "ZipList needs a microphone before recording.";
-        } else {
-          audioActions.updateState(AudioStates.ERROR, err.message);
-          uiActions.setPermissionError(false);
-          errorMessage = err.message || "Recording needs one more try.";
-        }
-        uiActions.setErrorMessage(errorMessage);
-      }
-    }
-  }
-
   $: recordButtonDisabled =
     !$isRecording &&
-    (isStartingRecording ||
+    ($recorderUiState.isStartingRecording ||
       $isTranscribing ||
-      !isStartableAudioState($audioState.state));
+      !audioRecorderService.isStartableAudioState($audioState.state));
 
   // Scroll to lists container
   function scrollToLists() {
@@ -927,6 +355,9 @@
   onMount(() => {
     // Initialize lists store from localStorage
     listsStore.initialize();
+    audioRecorderService.setHooks({
+      onItemsLanded: schedulePostTranscriptionScroll,
+    });
 
     if (browser) {
       const preloadOnInteraction = () => {
@@ -1004,16 +435,6 @@
     void firstVisitService.showIntroModal("intro_modal", 500);
   });
 
-  // Auto-stop recording when time limit is reached
-  $: if (
-    $audioState.timeLimit &&
-    mediaRecorder &&
-    mediaRecorder.state === "recording"
-  ) {
-    soundService.stopRecording({ force: true });
-    mediaRecorder.stop();
-  }
-
   /* Per-route SEO, forwarded to PageLayout. Routes used to hand-roll their own
      <svelte:head> while PageLayout emitted its ENGLISH HOMEPAGE defaults over
      the top, so every landing page shipped two of every og/twitter tag and
@@ -1086,7 +507,7 @@
 
   <!-- Nothing landed from that take: offer the same audio a second run
        before asking anyone to say it all again. -->
-  {#if retryAudioBlob && !$isTranscribing}
+  {#if $recorderUiState.hasRetryBlob && !$isTranscribing}
     <div
       class="zl-retry-card mx-auto mb-3 flex w-[min(100%,30rem)] items-center justify-between gap-3"
       role="status"
@@ -1099,10 +520,10 @@
         <button
           type="button"
           class="zl-retry-button"
-          disabled={isRetrying}
+          disabled={$recorderUiState.isRetrying}
           on:click={retryLastTranscription}
         >
-          {isRetrying ? "Listening..." : "Try again"}
+          {$recorderUiState.isRetrying ? "Listening..." : "Try again"}
         </button>
         <button
           type="button"
