@@ -15,6 +15,7 @@ import { soundService } from "./soundService.js";
 import { typewriterSoundService } from "./typewriterSoundService.js";
 
 const TYPEWRITER_GUARD_MS = 34;
+const HIDDEN_DISPOSE_MS = 30000;
 const EDITABLE_SELECTOR =
   'input[type="text"], input[type="search"], input:not([type]), textarea, [contenteditable="true"]';
 
@@ -22,6 +23,29 @@ export function wireTypewriterGlobally() {
   if (typeof window === "undefined") return () => {};
 
   let lastTypewriterAt = 0;
+  let hiddenDisposeTimer = null;
+
+  const cancelHiddenDispose = () => {
+    if (hiddenDisposeTimer) {
+      clearTimeout(hiddenDisposeTimer);
+      hiddenDisposeTimer = null;
+    }
+  };
+
+  function onVisibilityChange() {
+    if (typeof document === "undefined") return;
+    if (document.visibilityState === "hidden") {
+      cancelHiddenDispose();
+      hiddenDisposeTimer = setTimeout(() => {
+        hiddenDisposeTimer = null;
+        if (document.visibilityState === "hidden") {
+          void typewriterSoundService.dispose?.();
+        }
+      }, HIDDEN_DISPOSE_MS);
+    } else {
+      cancelHiddenDispose();
+    }
+  }
 
   const canType = () => {
     if (!soundService.isEnabled?.()) return false;
@@ -64,10 +88,17 @@ export function wireTypewriterGlobally() {
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("beforeinput", onBeforeInput);
   window.addEventListener("focusin", onFocusIn);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   return () => {
+    cancelHiddenDispose();
     window.removeEventListener("keydown", onKeydown);
     window.removeEventListener("beforeinput", onBeforeInput);
     window.removeEventListener("focusin", onFocusIn);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
   };
 }

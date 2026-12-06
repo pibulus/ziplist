@@ -72,9 +72,12 @@
   let isStartingRecording = false;
   let isStoppingRecording = false;
   let preloadCleanup = null;
-  let visualizerAudioContext = null;
+  let visualizerSource = null;
   let visualizerAnalyser = null;
   let visualizerFrameId = null;
+  let visualizerContextRetained = false;
+  let tornDown = false;
+  let recordingSessionToken = 0;
   let settingsModalPreloadTimeout = null;
   let autoRecordTimeout = null;
   let postTranscriptionScrollTimeout = null;
@@ -340,12 +343,29 @@
       visualizerFrameId = null;
     }
 
-    visualizerAnalyser = null;
+    if (visualizerSource) {
+      try {
+        visualizerSource.disconnect();
+      } catch {
+        // Ignore already-disconnected source nodes.
+      }
+      visualizerSource = null;
+    }
+
+    if (visualizerAnalyser) {
+      try {
+        visualizerAnalyser.disconnect();
+      } catch {
+        // Ignore already-disconnected analyser nodes.
+      }
+      visualizerAnalyser = null;
+    }
+
     audioActions.setWaveformData([]);
 
-    if (visualizerAudioContext) {
-      visualizerAudioContext.close().catch(() => {});
-      visualizerAudioContext = null;
+    if (visualizerContextRetained) {
+      visualizerContextRetained = false;
+      soundService.releaseContext();
     }
   }
 
@@ -363,6 +383,7 @@
   function stopActiveRecording() {
     if (isStoppingRecording) return;
     isStoppingRecording = true;
+    recordingSessionToken += 1;
     soundService.stopRecording({ force: true });
 
     if (mediaRecorder && mediaRecorder.state === "recording") {
@@ -380,6 +401,7 @@
     if (isStoppingRecording) return;
     discardingCurrentTake = true;
     isStoppingRecording = true;
+    recordingSessionToken += 1;
     isHolding = false;
     holdReleasedWhilePending = false;
     soundService.close({ force: true });
@@ -413,23 +435,32 @@
     }
   }
 
-  async function startWaveformMonitoring(stream) {
+  async function startWaveformMonitoring(stream, sessionToken) {
     stopWaveformMonitoring();
 
-    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextCtor) return;
+    const context = soundService.getSharedContext();
+    if (!context) return;
 
     try {
-      visualizerAudioContext = new AudioContextCtor();
+      soundService.retainContext();
+      visualizerContextRetained = true;
 
-      if (visualizerAudioContext.state === "suspended") {
-        await visualizerAudioContext.resume();
+      if (context.state === "suspended") {
+        // Never block recording startup on resume(); iOS may suspend after getUserMedia.
+        context.resume?.().catch(() => {});
       }
 
-      const source = visualizerAudioContext.createMediaStreamSource(stream);
-      visualizerAnalyser = visualizerAudioContext.createAnalyser();
-      visualizerAnalyser.fftSize = 128;
-      source.connect(visualizerAnalyser);
+      if (tornDown || sessionToken !== recordingSessionToken) {
+        stopWaveformMonitoring();
+        return;
+      }
+
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 128;
+      source.connect(analyser);
+      visualizerSource = source;
+      visualizerAnalyser = analyser;
 
       const waveformBuffer = new Uint8Array(
         visualizerAnalyser.frequencyBinCount,
@@ -566,6 +597,12 @@
   let unwireTypewriter = null;
 
   onDestroy(() => {
+    tornDown = true;
+    recordingSessionToken += 1;
+    if (holdPendingExpiry) {
+      clearTimeout(holdPendingExpiry);
+      holdPendingExpiry = null;
+    }
     if (typeof unwireTypewriter === "function") {
       unwireTypewriter();
     }
@@ -669,6 +706,7 @@
 
       // Guard against rapid double-taps spawning multiple streams
       isStartingRecording = true;
+      const sessionToken = ++recordingSessionToken;
       uiActions.clearErrorMessage();
       uiActions.setPermissionError(false);
 
@@ -696,13 +734,20 @@
         stream = await navigator.mediaDevices.getUserMedia(
           AUDIO_CAPTURE_CONSTRAINTS,
         );
+
+        // Teardown or cancellation landed while getUserMedia was pending:
+        // release the mic tracks immediately so we never orphan a hot recorder.
+        if (tornDown || sessionToken !== recordingSessionToken) {
+          stopStream(stream);
+          isStartingRecording = false;
+          return;
+        }
+
         activeStream = stream;
 
         const recorderOptions = getRecorderOptions();
         const recorder = new MediaRecorder(stream, recorderOptions);
         mediaRecorder = recorder;
-        await startWaveformMonitoring(stream);
-        await wakeLockService.request();
 
         recorder.onstart = () => {
           isStartingRecording = false;
@@ -802,6 +847,24 @@
         };
 
         recorder.start(RECORDER_CHUNK_INTERVAL_MS);
+
+        // Start visualizer and wake lock after recorder.start() and non-blocking,
+        // so an iOS suspended AudioContext can never stall recording start and
+        // a wake lock can never outlive a torn-down session.
+        void startWaveformMonitoring(stream, sessionToken);
+        wakeLockService
+          .request()
+          .then(() => {
+            if (
+              tornDown ||
+              sessionToken !== recordingSessionToken ||
+              !mediaRecorder ||
+              mediaRecorder.state === "inactive"
+            ) {
+              wakeLockService.release();
+            }
+          })
+          .catch(() => {});
       } catch (err) {
         isStartingRecording = false;
         isStoppingRecording = false;
@@ -867,6 +930,7 @@
 
     if (browser) {
       const preloadOnInteraction = () => {
+        soundService.warmContext();
         preloadSpeechModel();
         window.removeEventListener("pointerdown", preloadOnInteraction);
         window.removeEventListener("keydown", preloadOnInteraction);

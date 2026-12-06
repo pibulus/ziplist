@@ -1,3 +1,5 @@
+import { soundService } from "./soundService.js";
+
 const DEFAULT_BASE_PATH = "/sounds/keyboard-packs";
 const DEFAULT_PACK = "cherry-mx-black";
 const DEFAULT_VOLUME = 0.18;
@@ -67,10 +69,13 @@ export class TypewriterSoundService {
     this.maxVoices = options.maxVoices ?? DEFAULT_MAX_VOICES;
     this.host = options.host ?? getDefaultHost();
     this.contextFactory = options.contextFactory;
+    this.sharedContextProvider = options.sharedContextProvider || null;
+    this.canSuspendContext = options.canSuspendContext || null;
     this.fetchImpl = options.fetchImpl;
     this.now = options.now || (() => Date.now());
 
     this.context = null;
+    this.idleSuspendTimer = null;
     this.loadedPack = null;
     this.loadingPack = null;
     this.loadingPromise = null;
@@ -105,6 +110,15 @@ export class TypewriterSoundService {
 
   getContext() {
     if (!this.enabled) return null;
+
+    if (this.sharedContextProvider) {
+      try {
+        this.context = this.sharedContextProvider();
+        return this.context;
+      } catch {
+        return null;
+      }
+    }
 
     const AudioContextClass = this.getAudioContextClass();
     if (!AudioContextClass) return null;
@@ -280,6 +294,7 @@ export class TypewriterSoundService {
   scheduleIdleSuspend() {
     clearTimeout(this.idleSuspendTimer);
     this.idleSuspendTimer = setTimeout(() => {
+      if (this.canSuspendContext && !this.canSuspendContext()) return;
       if (this.context?.state === "running") {
         this.context.suspend?.().catch?.(() => {});
       }
@@ -335,6 +350,9 @@ export class TypewriterSoundService {
 
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
+    if (!this.enabled && this.audioBuffer) {
+      void this.dispose();
+    }
   }
 
   enable() {
@@ -350,6 +368,8 @@ export class TypewriterSoundService {
   }
 
   async dispose({ closeContext = false } = {}) {
+    clearTimeout(this.idleSuspendTimer);
+    this.idleSuspendTimer = null;
     this.cleanupTimers.forEach((timer) => clearTimeout(timer));
     this.cleanupTimers.clear();
     this.activeVoices = 0;
@@ -377,4 +397,7 @@ export function createTypewriterSoundService(options = {}) {
   return new TypewriterSoundService(options);
 }
 
-export const typewriterSoundService = new TypewriterSoundService();
+export const typewriterSoundService = new TypewriterSoundService({
+  sharedContextProvider: () => soundService.getSharedContext(),
+  canSuspendContext: () => soundService.canSuspendContext(),
+});

@@ -11,6 +11,7 @@
     waveformData,
     uiActions,
     soundService,
+    hapticService,
   } from "$lib/services/infrastructure";
   import { onMount, onDestroy, tick, createEventDispatcher } from "svelte";
 
@@ -291,6 +292,8 @@
     dispatch("preload");
     if (disabled || transcribing) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    soundService.press();
+    hapticService.press();
     try {
       recordButtonElement?.setPointerCapture?.(event.pointerId);
     } catch {

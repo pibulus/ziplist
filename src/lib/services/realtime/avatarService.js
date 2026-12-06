@@ -7,8 +7,7 @@
  * generated offline as SVG data-URIs (no network, no CSP concerns) and seeded
  * by the name so the same name always wears the same face.
  */
-import { createAvatar } from "@dicebear/core";
-import { thumbs } from "@dicebear/collection";
+import { writable } from "svelte/store";
 import { readStoredSupporterCode } from "../vaultHashStorage.js";
 import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
 
@@ -194,34 +193,89 @@ export function setAvatarName(name) {
   return finalName;
 }
 
+const MAX_AVATAR_CACHE = 64;
+const EMPTY_AVATAR_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
 const avatarImageCache = new Map();
+
+let dicebearLib = null;
+let dicebearLoadPromise = null;
+
+/**
+ * Increments once DiceBear finishes lazy-loading so live avatar <img> tags
+ * seamlessly upgrade from their coloured circle to the generated face.
+ */
+export const avatarLibraryVersion = writable(0);
+
+export function ensureAvatarLibrary() {
+  if (dicebearLib) return Promise.resolve(dicebearLib);
+  if (!dicebearLoadPromise) {
+    dicebearLoadPromise = Promise.all([
+      import("@dicebear/core"),
+      import("@dicebear/collection"),
+    ])
+      .then(([core, collection]) => {
+        dicebearLib = {
+          createAvatar: core.createAvatar,
+          thumbs: collection.thumbs,
+        };
+        avatarLibraryVersion.update((n) => n + 1);
+        return dicebearLib;
+      })
+      .catch((error) => {
+        dicebearLoadPromise = null;
+        console.warn("Avatar library load failed:", error);
+        return null;
+      });
+  }
+  return dicebearLoadPromise;
+}
+
+function cacheAvatarUri(seed, uri) {
+  if (avatarImageCache.size >= MAX_AVATAR_CACHE) {
+    const oldestKey = avatarImageCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      avatarImageCache.delete(oldestKey);
+    }
+  }
+  avatarImageCache.set(seed, uri);
+}
 
 /**
  * DiceBear thumbs face for an avatar name — offline SVG data-URI, cached.
+ * Lazily loads DiceBear on first live-room render so solo users never pay its
+ * bundle weight on cold start; returns a 1x1 transparent SVG placeholder until
+ * the chunk resolves (the coloured circle behind it renders immediately).
  * @param {string} name - avatar name used as the deterministic seed
- * @returns {string} data:image/svg+xml URI ('' if generation fails)
+ * @returns {string} data:image/svg+xml URI
  */
 export function getAvatarImage(name) {
   const seed = name || "Guest";
   if (avatarImageCache.has(seed)) {
     return avatarImageCache.get(seed);
   }
-  let uri = "";
+  if (!dicebearLib) {
+    void ensureAvatarLibrary();
+    return EMPTY_AVATAR_URI;
+  }
+  let uri = EMPTY_AVATAR_URI;
   try {
-    uri = createAvatar(thumbs, {
-      seed,
-      radius: 50,
-      scale: 92,
-      backgroundType: ["solid"],
-      backgroundColor: ["transparent"],
-      // Without this, DiceBear picks from ITS defaults and the faces are
-      // whatever the library felt like — the palette below never touched them.
-      shapeColor: [getAvatarColor(seed).replace("#", "")],
-    }).toDataUri();
+    uri = dicebearLib
+      .createAvatar(dicebearLib.thumbs, {
+        seed,
+        radius: 50,
+        scale: 92,
+        backgroundType: ["solid"],
+        backgroundColor: ["transparent"],
+        // Without this, DiceBear picks from ITS defaults and the faces are
+        // whatever the library felt like — the palette below never touched them.
+        shapeColor: [getAvatarColor(seed).replace("#", "")],
+      })
+      .toDataUri();
+    cacheAvatarUri(seed, uri);
   } catch (error) {
     console.warn("Avatar image generation failed:", error);
   }
-  avatarImageCache.set(seed, uri);
   return uri;
 }
 

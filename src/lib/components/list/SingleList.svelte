@@ -71,6 +71,7 @@
   import * as liveListsService from "$lib/services/realtime/liveListsService";
   import { generateSyncPhrase } from "$lib/services/realtime/syncPhrase.js";
   import {
+    avatarLibraryVersion,
     getAvatarColor,
     getAvatarImage,
     getOrCreateAvatar,
@@ -83,10 +84,6 @@
   import { isContributor } from "$lib";
   import { listPreferences } from "$lib/services/lists/listPreferences.js";
   import { generateMemberIdentity } from "$lib/softstack-passport/index.js";
-  import {
-    buildPassportAvatar,
-    readCustomPassportAvatar,
-  } from "$lib/softstack-passport/avatar.js";
   import { selectSkin } from "$lib/softstack-passport/skins.js";
   import {
     readStoredSupporterCode,
@@ -376,8 +373,23 @@
     localAvatar = event.detail?.avatar || getOrCreateAvatar();
   }
 
-  function refreshPassportFace() {
-    passportFace = readCustomPassportAvatar() || defaultPassportFace;
+  let passportAvatarModPromise = null;
+  function loadPassportAvatarModule() {
+    passportAvatarModPromise ||= import("$lib/softstack-passport/avatar.js");
+    return passportAvatarModPromise;
+  }
+
+  async function refreshPassportFace() {
+    if (!readStoredSupporterCode() && !defaultPassportFace) {
+      passportFace = "";
+      return;
+    }
+    try {
+      const { readCustomPassportAvatar } = await loadPassportAvatarModule();
+      passportFace = readCustomPassportAvatar() || defaultPassportFace;
+    } catch {
+      passportFace = defaultPassportFace;
+    }
   }
 
   async function refreshPassportIdentity() {
@@ -388,7 +400,8 @@
       return;
     }
     try {
-      const hash = await getVaultHash(code);
+      const [hash, { buildPassportAvatar, readCustomPassportAvatar }] =
+        await Promise.all([getVaultHash(code), loadPassportAvatarModule()]);
       if (readStoredSupporterCode() !== code) return;
       const identity = generateMemberIdentity(hash, code);
       const seed = identity.syncRoomId || hash;
@@ -396,7 +409,7 @@
         seed,
         selectSkin(seed).avatarStyle,
       );
-      refreshPassportFace();
+      passportFace = readCustomPassportAvatar() || defaultPassportFace;
       adoptPassportName(identity.name);
     } catch {
       // Shared lists still have their local fallback identity.
@@ -3275,7 +3288,11 @@
                     title={`Sharing as ${localAvatar}`}
                   >
                     <img
-                      src={passportFace || getAvatarImage(localAvatar)}
+                      src={passportFace ||
+                        ($avatarLibraryVersion >= 0
+                          ? getAvatarImage(localAvatar)
+                          : "")}
+                      style="background-color: {getAvatarColor(localAvatar)}"
                       alt=""
                       aria-hidden="true"
                     />
@@ -3303,7 +3320,9 @@
                           class="zl-presence-dot"
                           title={user.avatar}
                           alt=""
-                          src={getAvatarImage(user.avatar)}
+                          src={$avatarLibraryVersion >= 0
+                            ? getAvatarImage(user.avatar)
+                            : ""}
                           style="background-color: {getAvatarColor(
                             user.avatar,
                           )}"
@@ -3561,7 +3580,11 @@
                   aria-label={`Sharing as ${localAvatar}. Tap to rename.`}
                 >
                   <img
-                    src={passportFace || getAvatarImage(localAvatar)}
+                    src={passportFace ||
+                      ($avatarLibraryVersion >= 0
+                        ? getAvatarImage(localAvatar)
+                        : "")}
+                    style="background-color: {getAvatarColor(localAvatar)}"
                     alt=""
                     aria-hidden="true"
                   />

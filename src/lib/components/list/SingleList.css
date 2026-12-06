@@ -1016,12 +1016,16 @@
   position: relative;
   cursor: grab;
   touch-action: manipulation;
-  transition: var(--zl-transition-standard);
+  transition:
+    transform 160ms var(--zl-transition-easing-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 160ms ease,
+    box-shadow 160ms ease,
+    border-color 160ms ease,
+    opacity 160ms ease;
 }
 
 .zl-item.dragging,
-.zl-item.settling,
-.zl-item:active {
+.zl-item.settling {
   will-change: transform;
 }
 
@@ -1032,11 +1036,12 @@
     #fffef7
   );
   transform: translateY(-2px);
-  box-shadow: var(
-    --zl-item-hover-box-shadow,
-    0 8px 20px rgba(var(--zl-primary-color-rgb, 201, 120, 255), 0.2)
-  );
-  border-left-width: 7px;
+  box-shadow:
+    inset 2px 0 0 var(--zl-item-accent, #ffcc33),
+    var(
+      --zl-item-hover-box-shadow,
+      0 8px 20px rgba(var(--zl-primary-color-rgb, 201, 120, 255), 0.2)
+    );
   border-color: color-mix(
     in srgb,
     var(--zl-item-accent, #ffcc33) calc(45% + var(--zl-item-step, 0) * 35%),
@@ -1047,13 +1052,13 @@
 .zl-item.checked {
   opacity: var(--zl-item-checked-opacity, 0.75);
   background: color-mix(in srgb, var(--zl-item-accent, #ffcc33) 6%, #fffef7);
-  border-left: 4px solid
-    color-mix(in srgb, var(--zl-item-accent, #ffcc33) 40%, transparent);
   border-color: color-mix(
     in srgb,
     var(--zl-item-accent, #ffcc33) 15%,
     rgba(30, 23, 20, 0.12)
   );
+  border-left: 5px solid
+    color-mix(in srgb, var(--zl-item-accent, #ffcc33) 40%, transparent);
   transform: scale(0.98);
   box-shadow: 0 2px 6px rgba(30, 23, 20, 0.04);
 }

@@ -609,6 +609,11 @@ function createListsStore() {
 
         if (needsPersistence) {
           persistToStorage();
+        } else {
+          _lastPersistedListsRef = finalLists;
+          _lastPersistedActiveListId = resolvedActiveListId || "";
+          _lastPersistedVersion = String(CURRENT_VERSION);
+          _lastPersistedDeletedRef = storedDeletedListIds;
         }
       } else {
         const defaultLists = starterLists().map((list, index) =>
@@ -645,9 +650,15 @@ function createListsStore() {
   // Persist current state to localStorage (debounced)
   let _persistTimer = null;
   let _lifecycleFlushRegistered = false;
+  let _persistDirty = false;
+  let _lastPersistedListsRef = null;
+  let _lastPersistedActiveListId = null;
+  let _lastPersistedVersion = null;
+  let _lastPersistedDeletedRef = null;
 
   function persistToStorage({ immediate = false } = {}) {
     if (!browser) return;
+    _persistDirty = true;
     if (immediate) {
       _flushToStorage();
       return;
@@ -666,28 +677,53 @@ function createListsStore() {
       clearTimeout(_persistTimer);
       _persistTimer = null;
     }
+    if (!_persistDirty) return;
 
     try {
       const state = get({ subscribe });
-      const listsJSON = JSON.stringify(state.lists);
+      let wroteAnything = false;
 
-      localStorage.setItem(STORAGE_KEYS.LISTS, listsJSON);
-      localStorage.setItem(
-        STORAGE_KEYS.ACTIVE_LIST_ID,
-        state.activeListId || "",
-      );
-      localStorage.setItem(STORAGE_KEYS.LISTS_VERSION, String(state.version));
-      if (state.deletedListIds) {
+      if (state.lists !== _lastPersistedListsRef) {
+        const listsJSON = JSON.stringify(state.lists);
+        localStorage.setItem(STORAGE_KEYS.LISTS, listsJSON);
+        _lastPersistedListsRef = state.lists;
+        wroteAnything = true;
+      }
+
+      const activeId = state.activeListId || "";
+      if (activeId !== _lastPersistedActiveListId) {
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_LIST_ID, activeId);
+        _lastPersistedActiveListId = activeId;
+        wroteAnything = true;
+      }
+
+      const versionStr = String(state.version);
+      if (versionStr !== _lastPersistedVersion) {
+        localStorage.setItem(STORAGE_KEYS.LISTS_VERSION, versionStr);
+        _lastPersistedVersion = versionStr;
+        wroteAnything = true;
+      }
+
+      if (
+        state.deletedListIds &&
+        state.deletedListIds !== _lastPersistedDeletedRef
+      ) {
         localStorage.setItem(
           STORAGE_KEYS.DELETED_LIST_IDS,
           JSON.stringify(pruneStaleTombstones(state.deletedListIds)),
         );
+        _lastPersistedDeletedRef = state.deletedListIds;
+        wroteAnything = true;
       }
+
+      _persistDirty = false;
 
       // Every write lands here, so this is the one place that knows the user
       // has data worth keeping. Fire-and-forget, at most once per browser —
       // asking earlier would prompt about protecting data that doesn't exist.
-      void ensureDurableStorage();
+      if (wroteAnything) {
+        void ensureDurableStorage();
+      }
     } catch (error) {
       console.error("Error persisting lists to storage:", error);
       if (error.name === "QuotaExceededError" || error.code === 22) {
@@ -878,18 +914,23 @@ function createListsStore() {
 
   // Set the active list
   function setActiveList(listId) {
+    let changed = false;
     update((state) => {
+      if (state.activeListId === listId) return state;
       // Make sure the ID exists in our lists
       const listExists = state.lists.some((list) => list.id === listId);
       if (!listExists) return state;
 
+      changed = true;
       return {
         ...state,
         activeListId: listId,
       };
     });
 
-    persistCriticalChange();
+    if (changed) {
+      persistToStorage();
+    }
   }
 
   // Get all unique tags across all lists
@@ -1135,7 +1176,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Edit an item's text
@@ -1175,7 +1216,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Remove an item from a list
@@ -1202,7 +1243,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Move an item between lists while preserving the original item record.
@@ -1326,7 +1367,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Rename a list
@@ -1353,7 +1394,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Insert or replace a list record while preserving the target ID
@@ -1466,7 +1507,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Export the full collection bundle, optionally encrypted into an AES-GCM envelope

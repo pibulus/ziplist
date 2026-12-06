@@ -557,6 +557,7 @@
         class="list-slide"
         class:active={list.id === activeListId}
         class:parked={Math.abs(sx) >= 100}
+        class:is-flighting={isMovingDeck}
         inert={list.id !== activeListId}
         aria-hidden={list.id !== activeListId}
         style="--list-primary: {list.primaryColor}; --list-accent: {list.accentColor}; --sx: {sx}%; --away: {Math.min(
@@ -624,8 +625,12 @@
     opacity: calc(1 - 0.6 * var(--away, 1));
     transform: translateX(var(--sx, 0%)) scale(calc(1 - 0.05 * var(--away, 1)))
       rotate(var(--tilt, 0deg));
-    will-change: transform;
+    contain: layout paint style;
     pointer-events: none;
+  }
+
+  .list-slide.is-flighting {
+    will-change: transform;
   }
 
   .list-slide.active {
@@ -776,9 +781,19 @@
     margin: 0 auto 0.4rem;
     padding: 0 0.25rem;
     border-radius: 9999px;
-    background: color-mix(in srgb, var(--zl-card-bg, #fffef7) 88%, transparent);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: color-mix(in srgb, var(--zl-card-bg, #fffef7) 96%, transparent);
+  }
+
+  @media (pointer: fine) {
+    .list-nav {
+      background: color-mix(
+        in srgb,
+        var(--zl-card-bg, #fffef7) 88%,
+        transparent
+      );
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
   }
 
   .nav-arrow {

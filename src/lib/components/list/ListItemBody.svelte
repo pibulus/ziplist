@@ -39,6 +39,53 @@
   let showMoveTargets = false;
   $: if (!isMoving) showMoveTargets = false;
 
+  // Honest anticipation click: mouse fires on frame-0 pointerdown; touch waits
+  // for a non-scrolling pointerup so starting a vertical scroll on a checkbox
+  // never plays a phantom click.
+  let checkboxTouchPress = null;
+
+  function handleCheckboxPointerDown(event) {
+    if (event.pointerType === "mouse") {
+      if (event.button === 0) onPressCheckbox(item.id);
+      return;
+    }
+    checkboxTouchPress = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
+  }
+
+  function handleCheckboxPointerMove(event) {
+    if (!checkboxTouchPress || checkboxTouchPress.id !== event.pointerId) {
+      return;
+    }
+    if (
+      Math.hypot(
+        event.clientX - checkboxTouchPress.x,
+        event.clientY - checkboxTouchPress.y,
+      ) > 8
+    ) {
+      checkboxTouchPress.moved = true;
+    }
+  }
+
+  function handleCheckboxPointerUp(event) {
+    if (!checkboxTouchPress || checkboxTouchPress.id !== event.pointerId) {
+      return;
+    }
+    const wasTap = !checkboxTouchPress.moved;
+    checkboxTouchPress = null;
+    if (wasTap) onPressCheckbox(item.id);
+  }
+
+  function handleCheckboxPointerCancel(event) {
+    if (checkboxTouchPress && checkboxTouchPress.id === event.pointerId) {
+      checkboxTouchPress = null;
+    }
+  }
+
   function revealTray(node) {
     const timer = setTimeout(() => {
       node.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
@@ -136,7 +183,10 @@
 {:else}
   <label
     class="zl-checkbox-wrapper"
-    on:pointerdown={() => onPressCheckbox(item.id)}
+    on:pointerdown={handleCheckboxPointerDown}
+    on:pointermove={handleCheckboxPointerMove}
+    on:pointerup={handleCheckboxPointerUp}
+    on:pointercancel={handleCheckboxPointerCancel}
   >
     <input
       type="checkbox"

@@ -453,6 +453,60 @@ class ZiplistSoundService extends Weightless {
     });
     this.checkStreak = 0;
     this.lastCheckTime = 0;
+    this.activeContextUsers = 0;
+    this._idleSuspendTimer = null;
+  }
+
+  /**
+   * Synchronously ensure and return the single shared Web Audio context
+   * (used by cues, typewriter clicks, and the recording waveform analyser).
+   */
+  getSharedContext() {
+    if (typeof window === "undefined") return null;
+    if (!this.context || this.context.state === "closed") {
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextCtor) return null;
+      this.context = new AudioContextCtor();
+      this.masterGain = null;
+    }
+    return this.context;
+  }
+
+  /**
+   * Pre-warm and resume the shared AudioContext inside an early user gesture
+   * so the very first tap sounds on frame 0 instead of paying cold-start latency.
+   */
+  warmContext() {
+    const ctx = this.getSharedContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume?.().catch(() => {});
+    }
+    return ctx;
+  }
+
+  retainContext() {
+    this.activeContextUsers += 1;
+    if (this._idleSuspendTimer) {
+      clearTimeout(this._idleSuspendTimer);
+      this._idleSuspendTimer = null;
+    }
+  }
+
+  releaseContext() {
+    this.activeContextUsers = Math.max(0, this.activeContextUsers - 1);
+    if (this.activeContextUsers === 0) {
+      if (this._idleSuspendTimer) clearTimeout(this._idleSuspendTimer);
+      this._idleSuspendTimer = setTimeout(() => {
+        this._idleSuspendTimer = null;
+        if (this.activeContextUsers === 0 && this.context?.state === "running") {
+          this.context.suspend?.().catch(() => {});
+        }
+      }, 4000);
+    }
+  }
+
+  canSuspendContext() {
+    return this.activeContextUsers === 0;
   }
 
   /**
