@@ -198,7 +198,7 @@
     font-weight: 800;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ad2770;
+    color: #5c514a;
     margin-bottom: 0.15rem;
   }
 

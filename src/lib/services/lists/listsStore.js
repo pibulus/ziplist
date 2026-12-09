@@ -1586,11 +1586,14 @@ function createListsStore() {
     let mergeResult = null;
     withApply(() =>
       update((state) => {
-        const incomingIds = new Set(bundle.lists.map((l) => l.id));
+        const hasIncomingLists = bundle.lists.length > 0;
+        const hadOnlyStarter =
+          state.lists.length === 0 ||
+          state.lists.every((l) => isPristineStarterList(l));
         const reconciled = mergeCollections({
-          localLists: state.lists.filter(
-            (l) => !(isPristineStarterList(l) && incomingIds.has(l.id)),
-          ),
+          localLists: hasIncomingLists
+            ? state.lists.filter((l) => !isPristineStarterList(l))
+            : state.lists,
           incomingLists: bundle.lists,
           localDeletedListIds: state.deletedListIds || {},
           incomingDeletedListIds: bundle.deletedListIds || {},
@@ -1618,7 +1621,10 @@ function createListsStore() {
         normalizedLists.push(...merged.values());
 
         let activeListId = state.activeListId;
-        if (!normalizedLists.some((l) => l.id === activeListId)) {
+        if (
+          (hadOnlyStarter && normalizedLists.length > 0) ||
+          !normalizedLists.some((l) => l.id === activeListId)
+        ) {
           activeListId = normalizedLists[0]?.id || null;
         }
 

@@ -143,14 +143,19 @@ export function issueContributorToken(
 ) {
   const header = { alg: TOKEN_ALG, typ: "JWT" };
   const issuedAt = Math.floor(Date.now() / 1000);
+  const isLifetime = payload?.lifetime === true || payload?.exp === null;
   const body = {
     ...payload,
     v: TOKEN_VERSION,
     iat: issuedAt,
-    exp: Number.isFinite(payload.exp)
-      ? payload.exp
-      : issuedAt + TOKEN_TTL_SECONDS,
   };
+  if (isLifetime) {
+    delete body.exp;
+  } else {
+    body.exp = Number.isFinite(payload.exp)
+      ? payload.exp
+      : issuedAt + TOKEN_TTL_SECONDS;
+  }
 
   const encodedHeader = base64url(JSON.stringify(header));
   const encodedBody = base64url(JSON.stringify(body));

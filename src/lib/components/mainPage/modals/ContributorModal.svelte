@@ -20,6 +20,7 @@
   import SyncPresence from "$lib/components/ui/SyncPresence.svelte";
   import Confetti from "$lib/components/ui/Confetti.svelte";
   import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
+  import { readCustomPassportAvatar } from "$lib/softstack-passport/avatar.js";
   import {
     readStoredSupporterCode,
     saveStoredSupporterCode,
@@ -27,6 +28,11 @@
   } from "$lib/services/vaultHashStorage.js";
   import { extractPairingInput } from "$lib/services/realtime/qrHandshakeService.js";
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
+  import {
+    formatPasskeyInput,
+    toEmailAvatarDataUri,
+  } from "$lib/services/realtime/passkeyInput.js";
+  import { modalService } from "$lib/services/modals";
 
   export let closeModal = () => {};
   export let reason = "";
@@ -36,6 +42,7 @@
   const PREVIEW_VAULT_HASH =
     "000000100000000f000000000000000000000000000000000000000000000000";
   const MAX_PASSPORT_CODE_LENGTH = 160;
+  const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
 
   let code = "";
   let errorMessage = "";
@@ -62,21 +69,35 @@
   let confirmingDisconnect = false;
 
   let passportExpiry = null;
+  let passportIsLifetime = false;
 
   // The token already carries the term. Showing it costs nothing and turns
-  // "a year" from a claim on a sales page into a date on this device.
-  function readPassportExpiry() {
-    if (!browser) return null;
+  // "a year" from a claim on a sales page into a date on this device, while
+  // Maestro/voucher keys unlock forever.
+  function readPassportTerm() {
+    if (!browser) return { expiry: null, isLifetime: false };
     try {
       const token = getContributorTokenSnapshot();
       const payload = token?.split(".")[1];
-      if (!payload) return null;
+      if (!payload) return { expiry: null, isLifetime: false };
       const json = JSON.parse(
         atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
       );
-      return json?.exp ? new Date(json.exp * 1000) : null;
+      const isLifetime = Boolean(
+        json?.lifetime === true ||
+        json?.source === "voucher" ||
+        json?.exp === undefined ||
+        json?.exp === null,
+      );
+      if (isLifetime) {
+        return { expiry: null, isLifetime: true };
+      }
+      return {
+        expiry: json?.exp ? new Date(json.exp * 1000) : null,
+        isLifetime: false,
+      };
     } catch {
-      return null;
+      return { expiry: null, isLifetime: false };
     }
   }
 
@@ -123,7 +144,9 @@
 
   function refreshStoredPassport() {
     if (!browser) return;
-    passportExpiry = readPassportExpiry();
+    const term = readPassportTerm();
+    passportExpiry = term.expiry;
+    passportIsLifetime = term.isLifetime;
     const storedCode = readStoredSupporterCode();
     passportCode = storedCode || "";
     const seed = storedCode || ($isContributor ? "contributor-active" : "");
@@ -170,11 +193,15 @@
     view = "redeem";
     await tick();
     codeInput?.focus();
+    modalService.scrollFocusedInputIntoView(codeInput);
   }
 
-  function showPitch() {
-    errorMessage = "";
-    view = "pitch";
+  function handleCodeInput(event) {
+    code = formatPasskeyInput(event.currentTarget.value);
+  }
+
+  function handleWordsInput(event) {
+    wordsInput = formatPasskeyInput(event.currentTarget.value);
   }
 
   function handleClose() {
@@ -206,6 +233,7 @@
       showWordsForm = false;
       await tick();
       emailInputEl?.focus();
+      modalService.scrollFocusedInputIntoView(emailInputEl);
     }
   }
 
@@ -216,6 +244,7 @@
       showEmailForm = false;
       await tick();
       wordsInputEl?.focus();
+      modalService.scrollFocusedInputIntoView(wordsInputEl);
     }
   }
 
@@ -248,11 +277,11 @@
       payload.phrase || payload.code || candidateCode,
     );
     setContributorStatus(true, payload.token || null);
-    if (candidateSyncPhrase) {
-      deviceSyncStore.pairWithPhrase(candidateSyncPhrase);
-    }
+    deviceSyncStore.pairWithPhrase(candidateSyncPhrase || "");
     passportCode = personalCode;
-    passportExpiry = readPassportExpiry();
+    const term = readPassportTerm();
+    passportExpiry = term.expiry;
+    passportIsLifetime = term.isLifetime;
     vaultHash = await getVaultHash(personalCode);
     await deviceSyncStore.enableSync();
 
@@ -303,6 +332,7 @@
     passportCode = "";
     vaultHash = "";
     passportExpiry = null;
+    passportIsLifetime = false;
     confirmingDisconnect = false;
     justSynced = false;
     soundService?.select?.();
@@ -319,6 +349,10 @@
 
     try {
       const contributorToken = getContributorTokenSnapshot();
+      const customAvatar = readCustomPassportAvatar(undefined, AVATAR_KEY);
+      const avatarDataUri = customAvatar
+        ? await toEmailAvatarDataUri(customAvatar)
+        : "";
 
       const headers = { "Content-Type": "application/json" };
       if (contributorToken) {
@@ -332,6 +366,7 @@
           email: targetEmail,
           code: targetCode,
           phrase: parseFourWordPasskey(targetCode)?.phrase || "",
+          ...(avatarDataUri ? { avatarDataUri } : {}),
         }),
       });
       const payload = await response.json().catch(() => ({}));
@@ -478,13 +513,12 @@
           </h3>
           <p
             id="contributor_modal_description"
-            class="px-2 text-xs font-bold leading-snug sm:text-sm"
-            style:color="var(--zl-vibe-accent-text, #db2777)"
+            class="px-2 text-xs font-bold leading-snug text-[#5c514a] sm:text-sm"
           >
             {#if justSynced}
               Lists stay in sync across screens.
             {:else if hasPasskey}
-              Scan the QR stamp or tap the 4-word passkey to copy
+              Scan the QR or tap the passkey
             {:else}
               Enter the 4-word passkey below to link another device
             {/if}
@@ -498,10 +532,15 @@
               {passportCode}
               passportPhrase={parsedPhrase}
             />
-            {#if passportExpiryLabel}
+            {#if passportIsLifetime}
               <p
-                class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em]"
-                style:color="var(--zl-vibe-accent-text, #db2777)"
+                class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
+              >
+                Lifetime Passport
+              </p>
+            {:else if passportExpiryLabel}
+              <p
+                class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
               >
                 {passportDaysLeft > 0
                   ? `Good until ${passportExpiryLabel}`
@@ -518,6 +557,7 @@
             <button
               type="button"
               class="zl-passport-gold-btn"
+              class:is-sent={emailSent}
               on:click={toggleEmailForm}
               aria-expanded={showEmailForm}
             >
@@ -564,15 +604,6 @@
                 {/if}
               </form>
             {/if}
-
-            <button
-              type="button"
-              class="min-h-11 w-full rounded-xl border-[1.5px] border-[#1e1714]/25 bg-[#f6efe2] px-4 py-2.5 text-sm font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.99]"
-              aria-expanded={showWordsForm}
-              on:click={toggleWordsForm}
-            >
-              Use a different passkey
-            </button>
           {:else}
             <button
               type="button"
@@ -599,12 +630,13 @@
                 <input
                   id="passport-words-input"
                   bind:this={wordsInputEl}
-                  bind:value={wordsInput}
+                  value={wordsInput}
+                  on:input={handleWordsInput}
                   type="text"
                   autocapitalize="off"
                   autocorrect="off"
                   spellcheck="false"
-                  placeholder="e.g. velvet octopus drifts by"
+                  placeholder="e.g. velvet-octopus-drifts-by"
                   maxlength={MAX_PASSPORT_CODE_LENGTH}
                   class="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 text-base font-bold text-[#1e1714] focus:border-[#1e1714] focus:outline-none focus:ring-0 sm:text-sm"
                 />
@@ -631,6 +663,7 @@
             <button
               type="button"
               class="zl-passport-gold-btn"
+              class:is-sent={emailSent}
               on:click={toggleEmailForm}
               aria-expanded={showEmailForm}
             >
@@ -725,8 +758,7 @@
           </h3>
           <p
             id="contributor_modal_description"
-            class="text-xs font-bold leading-snug sm:text-sm"
-            style="color: var(--zl-vibe-accent-text, #db2777);"
+            class="text-xs font-bold leading-snug text-[#5c514a] sm:text-sm"
           >
             Paste a 4-word passkey or sync link.
           </p>
@@ -742,9 +774,10 @@
           <input
             id="contributor-code-input"
             bind:this={codeInput}
-            bind:value={code}
+            value={code}
+            on:input={handleCodeInput}
             type="text"
-            placeholder="e.g. velvet octopus drifts by"
+            placeholder="e.g. velvet-octopus-drifts-by"
             class="zl-passport-code-input"
             autocomplete="off"
             autocapitalize="none"
@@ -769,15 +802,6 @@
             {isSubmitting ? "Checking key..." : "Unlock ZipList Passport"}
           </button>
         </form>
-
-        <button
-          type="button"
-          class="mx-auto flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-bold text-[#525252] transition hover:text-[#1e1714]"
-          on:click={showPitch}
-        >
-          <span aria-hidden="true">←</span>
-          <span>Back to ZipList Passport</span>
-        </button>
       {:else}
         <!-- 3. Pitch Manifesto State -->
         <div class="space-y-1 px-8 text-center sm:px-4">
@@ -790,8 +814,7 @@
           </h3>
           <p
             id="contributor_modal_description"
-            class="text-xs font-bold tracking-tight sm:text-sm"
-            style="color: var(--zl-vibe-accent-text, #db2777);"
+            class="text-xs font-bold tracking-tight text-[#5c514a] sm:text-sm"
           >
             {CONTRIBUTOR_COPY.tagline}
           </p>
@@ -927,6 +950,19 @@
   .zl-passport-gold-btn:focus-visible {
     outline: 2px solid #ff6ac2;
     outline-offset: 3px;
+  }
+
+  /* Once emailed, switch the button to brand pink so the sent state lands at a glance. */
+  .zl-passport-gold-btn.is-sent {
+    background: var(--zl-footer-pass-bg, #ff6ac2);
+  }
+
+  .zl-passport-gold-btn.is-sent:hover {
+    background: var(--zl-footer-pass-hover-bg, #ff7ecd);
+  }
+
+  .zl-passport-gold-btn.is-sent:active {
+    background: #f052ac;
   }
 
   /* The Passport panel fits; if a short phone scrolls, no bar cuts the card. */

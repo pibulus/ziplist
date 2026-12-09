@@ -238,6 +238,9 @@ export async function createLicenseForCheckout(checkout) {
     const code = generateLicenseCode(phrase);
     const phraseHash = hashPasskeyPhrase(phrase);
     const now = new Date().toISOString();
+    const isLifetime = Boolean(
+      checkout.lifetime || checkout.provider === "voucher",
+    );
     const license = {
       id: licenseIdForCheckout(checkout.id),
       codeHash: checkout.codeHash,
@@ -245,15 +248,18 @@ export async function createLicenseForCheckout(checkout) {
       tier: "contributor",
       status: "active",
       source: checkout.provider || "unknown",
+      lifetime: isLifetime,
       checkoutId: checkout.id,
       providerPaymentId: checkout.providerPaymentId || null,
       providerOrderId: checkout.providerOrderId || null,
       amount: checkout.amount || null,
       currency: checkout.currency || null,
       createdAt: now,
-      expiresAt: new Date(
-        Date.parse(now) + PRICING.termDays * 24 * 60 * 60 * 1000,
-      ).toISOString(),
+      expiresAt: isLifetime
+        ? null
+        : new Date(
+            Date.parse(now) + PRICING.termDays * 24 * 60 * 60 * 1000,
+          ).toISOString(),
       redeemedAt: null,
       lastSeenAt: null,
     };
@@ -274,11 +280,17 @@ export async function createLicenseForCheckout(checkout) {
   return result;
 }
 
+export function isLifetimeLicense(license) {
+  return Boolean(license?.lifetime === true || license?.source === "voucher");
+}
+
 export function licenseExpiresAt(license) {
+  if (isLifetimeLicense(license)) return null;
   return license?.expiresAt ? Date.parse(license.expiresAt) : null;
 }
 
 export function isLicenseExpired(license, now = Date.now()) {
+  if (isLifetimeLicense(license)) return false;
   const expiry = licenseExpiresAt(license);
   return expiry !== null && Number.isFinite(expiry) && expiry <= now;
 }
@@ -368,12 +380,14 @@ export async function redeemLicenseByPasskey(rawPhrase) {
 }
 
 export function issueTokenForLicense(license) {
+  const lifetime = isLifetimeLicense(license);
   return issueContributorToken({
     sub: license.id,
     stamps: ["ziplist"],
     app: "ziplist",
     tier: license.tier || "contributor",
     source: license.source || "license",
+    ...(lifetime ? { lifetime: true, exp: null } : {}),
   });
 }
 
@@ -406,6 +420,7 @@ export async function createVoucherLicense() {
     id,
     codeHash,
     provider: "voucher",
+    lifetime: true,
   });
 }
 

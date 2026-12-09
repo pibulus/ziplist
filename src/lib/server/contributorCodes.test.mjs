@@ -68,6 +68,7 @@ const {
   normalizePasskeyPhrase,
   vaultHashForCode,
   issueContributorToken,
+  verifyContributorToken,
 } = await import("./contributor/licenseCrypto.js");
 
 const {
@@ -79,10 +80,13 @@ const {
   isPasskeyLockedOut,
   recordPasskeyFailure,
   clearPasskeyFailures,
+  issueTokenForLicense,
+  isLicenseExpired,
 } = await import("./contributor/licenseStore.js");
 
 const {
   buildContributorEmail,
+  derivePassportIdentityFromCode,
   isValidEmailAddress,
   sendContributorPassportEmail,
 } = await import("./email/contributorEmail.js");
@@ -101,6 +105,8 @@ const {
 } = await import("../services/vaultHashStorage.js");
 const { extractPairingInput } =
   await import("../services/realtime/qrHandshakeService.js");
+const { formatPasskeyInput } =
+  await import("../services/realtime/passkeyInput.js");
 const { promptManager } =
   await import("../services/transcription/promptManager.js");
 const { promptTemplates } =
@@ -378,11 +384,66 @@ assert.notEqual(
   voucher2.code,
   "each voucher redemption must mint a unique personal Passport code",
 );
+assert.equal(
+  voucher1.license.lifetime,
+  true,
+  "voucher (Maestro) licenses must unlock forever",
+);
+assert.equal(voucher1.license.expiresAt, null);
+assert.equal(isLicenseExpired(voucher1.license), false);
+const voucherToken = issueTokenForLicense(voucher1.license);
+const voucherClaims = verifyContributorToken(voucherToken);
+assert.equal(voucherClaims?.lifetime, true);
+assert.equal(
+  voucherClaims?.exp,
+  undefined,
+  "lifetime voucher JWT must not stamp a 1-year exp",
+);
 await assert.rejects(
   () => createVoucherLicense(),
   (err) => err.code === "VOUCHER_LIMIT",
   "exceeding CONTRIBUTOR_VOUCHER_LIMIT should throw VOUCHER_LIMIT",
 );
+
+// Email identity parity & lifetime email copy + zero maroon
+const zippyIdentity = derivePassportIdentityFromCode(
+  "SS-0000-0000-0000",
+  "bobcat-crisp-preview-outline",
+);
+assert.equal(
+  zippyIdentity.memberName,
+  "Zippy Gecko",
+  "email identity must derive from 4-word passkey (matching in-app card)",
+);
+const lifetimeEmail = buildContributorEmail({
+  to: "pablo@example.com",
+  code: sampleCode,
+  phrase: "bobcat-crisp-preview-outline",
+  appOrigin: "https://ziplist.app",
+  hasCard: true,
+  lifetime: true,
+});
+assert.ok(lifetimeEmail.html.includes("Zippy Gecko"));
+assert.ok(lifetimeEmail.html.includes("Lifetime Passport"));
+assert.ok(!lifetimeEmail.html.includes("Good until"));
+assert.ok(!lifetimeEmail.html.includes("Yours for a year"));
+assert.ok(!/#ad2770|#be185d|#c4125f/i.test(lifetimeEmail.html));
+
+// Auto-dash passkey input helper
+assert.equal(formatPasskeyInput("bobcat "), "bobcat-");
+assert.equal(formatPasskeyInput("bobcat crisp "), "bobcat-crisp-");
+assert.equal(
+  formatPasskeyInput("bobcat crisp preview outline "),
+  "bobcat-crisp-preview-outline",
+);
+assert.equal(formatPasskeyInput("MAESTRO"), "maestro");
+assert.equal(
+  formatPasskeyInput(
+    "https://ziplist.app/#unlock=bobcat-crisp-preview-outline",
+  ),
+  "https://ziplist.app/#unlock=bobcat-crisp-preview-outline",
+);
+assert.equal(formatPasskeyInput("SS-1234-5678-9ABC"), "SS-1234-5678-9ABC");
 
 // 4. Zero-storage email validation & builder
 assert.equal(isValidEmailAddress("pablo@example.com"), true);

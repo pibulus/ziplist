@@ -11,11 +11,64 @@
 // sweep. Everything a buyer needs (face, name, passkey, QR) is identical to
 // what they see in the app, because it comes from the same pure functions.
 
-import { generateMemberIdentity } from "$lib/softstack-passport/index.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  generateMemberIdentity,
+  getSyncRoomId,
+  parseFourWordPasskey,
+} from "$lib/softstack-passport/index.js";
 import { selectSkin } from "$lib/softstack-passport/skins.js";
 import { buildPassportAvatar } from "$lib/softstack-passport/avatar.js";
 import { vaultHashForCode } from "$lib/server/contributor/licenseCrypto.js";
 import { JETBRAINS_MONO_BASE64, POPPINS_BOLD_BASE64 } from "./fontData.js";
+
+// `@resvg/resvg-js` v2.6.x only reads font paths via `fontFiles` (it silently
+// ignores `fontBuffers`), so materialize the bundled TTFs once into tmpdir.
+let cachedFontFiles = null;
+function ensureBundledFontFiles() {
+  if (
+    cachedFontFiles &&
+    cachedFontFiles.every((filePath) => fs.existsSync(filePath))
+  ) {
+    return cachedFontFiles;
+  }
+
+  const fontDir = path.join(os.tmpdir(), "ziplist-passport-fonts-v1");
+  fs.mkdirSync(fontDir, { recursive: true });
+  const specs = [
+    ["poppins-bold.ttf", POPPINS_BOLD_BASE64],
+    ["jetbrains-mono-bold.ttf", JETBRAINS_MONO_BASE64],
+  ];
+
+  cachedFontFiles = specs.map(([filename, base64]) => {
+    const filePath = path.join(fontDir, filename);
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
+      fs.writeFileSync(filePath, Buffer.from(base64, "base64"));
+    }
+    return filePath;
+  });
+
+  return cachedFontFiles;
+}
+
+const VALID_RASTER_AVATAR_RE =
+  /^data:image\/(?:png|jpeg|jpg);base64,[a-z0-9+/=\s]+$/i;
+const MAX_EMAIL_AVATAR_LENGTH = 120_000;
+
+export function sanitizeEmailAvatarDataUri(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_EMAIL_AVATAR_LENGTH ||
+    !VALID_RASTER_AVATAR_RE.test(trimmed)
+  ) {
+    return "";
+  }
+  return trimmed;
+}
 
 // 342×216 CSS px (the card's own aspect) at 3× for a crisp retina email image.
 const WIDTH = 1026;
@@ -190,15 +243,23 @@ export function buildPassportCardSvg({
 			<stop offset="0%" stop-color="${escapeXml(glow)}" stop-opacity="0.28" />
 			<stop offset="100%" stop-color="${escapeXml(glow)}" stop-opacity="0" />
 		</radialGradient>
+		<pattern id="accentStripes" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="rotate(135)">
+			<rect width="24" height="8" fill="${escapeXml(accent)}" fill-opacity="0.24" />
+			<rect y="8" width="24" height="8" fill="#ffffff" fill-opacity="0.16" />
+			<rect y="16" width="24" height="8" fill="#ffffff" fill-opacity="0.04" />
+		</pattern>
 		<clipPath id="cardClip">
 			<rect width="${WIDTH}" height="${HEIGHT}" rx="${RADIUS}" ry="${RADIUS}" />
+		</clipPath>
+		<clipPath id="avatarClip">
+			<rect x="0" y="0" width="${AVATAR}" height="${AVATAR}" rx="44" ry="44" />
 		</clipPath>
 	</defs>
 
 	<g clip-path="url(#cardClip)">
 		<rect width="${WIDTH}" height="${HEIGHT}" fill="url(#bg)" />
 		<rect width="${WIDTH}" height="${HEIGHT}" fill="url(#bloom)" />
-		${isDarkSubstrate ? `<rect width="${WIDTH}" height="${HEIGHT}" fill="#08150f" fill-opacity="0.94" />` : ""}
+		${isDarkSubstrate ? `<rect width="${WIDTH}" height="${HEIGHT}" fill="#08150f" fill-opacity="0.92" />` : ""}
 		<g mask="url(#holoMask)">
 			<!-- Three offset spectral sweeps: bands, not a wash, so the foil
 			     reads as foil and the palette still owns the card. -->
@@ -206,8 +267,11 @@ export function buildPassportCardSvg({
 			<rect x="-260" y="-200" width="${WIDTH + 520}" height="${HEIGHT + 400}" fill="url(#holoBands)" transform="rotate(28 512 324)" opacity="${isDarkSubstrate ? 0.7 : 0.62}" style="mix-blend-mode:${holoBlend}" />
 			<rect x="-260" y="-200" width="${WIDTH + 520}" height="${HEIGHT + 400}" fill="url(#holo)" transform="rotate(72 512 324)" opacity="${isDarkSubstrate ? 0.55 : 0.45}" style="mix-blend-mode:${holoBlend}" />
 		</g>
+		<polygon points="${WIDTH - 245},0 ${WIDTH},0 ${WIDTH},${HEIGHT} ${WIDTH - 320},${HEIGHT}" fill="url(#accentStripes)" opacity="0.72" />
 		<rect width="${WIDTH}" height="${HEIGHT}" fill="url(#laminate)" opacity="0.55" />
 		<rect width="${WIDTH}" height="${HEIGHT}" fill="url(#scanlines)" opacity="0.16" />
+		<rect x="0" y="${HEIGHT - 8}" width="${WIDTH}" height="8" fill="${escapeXml(accent)}" fill-opacity="0.55" />
+		<rect x="0" y="0" width="${WIDTH}" height="6" fill="${escapeXml(inkSoft)}" fill-opacity="0.08" />
 		<rect x="1.5" y="1.5" width="${WIDTH - 3}" height="${HEIGHT - 3}" rx="${RADIUS - 1.5}" ry="${RADIUS - 1.5}" fill="none" stroke="#ffffff" stroke-opacity="0.38" stroke-width="3" />
 	</g>
 
@@ -226,12 +290,13 @@ export function buildPassportCardSvg({
 
 	<!-- Avatar chip -->
 	<g transform="translate(${WIDTH - PAD - AVATAR} ${PAD})">
-		<rect width="${AVATAR}" height="${AVATAR}" rx="48" ry="48" fill="#ffffff" fill-opacity="0.22" stroke="#ffffff" stroke-opacity="0.72" stroke-width="6" />
+		<rect width="${AVATAR}" height="${AVATAR}" rx="44" ry="44" fill="#ffffff" fill-opacity="0.22" />
 		${
       avatarDataUri
-        ? `<image href="${escapeXml(avatarDataUri)}" x="0" y="0" width="${AVATAR}" height="${AVATAR}" preserveAspectRatio="xMidYMid slice" clip-path="inset(0 round 48px)" />`
+        ? `<image href="${escapeXml(avatarDataUri)}" x="0" y="0" width="${AVATAR}" height="${AVATAR}" preserveAspectRatio="xMidYMid slice" clip-path="url(#avatarClip)" />`
         : `<text x="${AVATAR / 2}" y="${AVATAR / 2 + 22}" text-anchor="middle" font-family="Poppins" font-weight="700" font-size="60" fill="${escapeXml(ink)}">${escapeXml(initials)}</text>`
     }
+		<rect x="3" y="3" width="${AVATAR - 6}" height="${AVATAR - 6}" rx="42" ry="42" fill="none" stroke="#ffffff" stroke-opacity="0.78" stroke-width="6" />
 	</g>
 
 	<!-- Passkey -->
@@ -248,10 +313,6 @@ export function buildPassportCardSvg({
         : `<text x="${qrX + QR_SIZE / 2}" y="${qrY + QR_SIZE / 2 + 14}" text-anchor="middle" font-family="Poppins" font-weight="700" font-size="34" letter-spacing="2" fill="${escapeXml(ink)}" fill-opacity="0.7">PASS</text>`
     }
 	</g>
-
-	<!-- Corner accent keeps the ink readable if a palette runs pale -->
-	<rect x="0" y="${HEIGHT - 8}" width="${WIDTH}" height="8" fill="${escapeXml(accent)}" fill-opacity="0.55" />
-	<rect x="0" y="0" width="${WIDTH}" height="6" fill="${escapeXml(inkSoft)}" fill-opacity="0.08" />
 </svg>`;
 }
 
@@ -265,23 +326,41 @@ export async function renderPassportCardPng({
   phrase,
   memberName,
   unlockUrl,
+  avatarDataUri = "",
   appLabel = "ZipList Passport",
 }) {
-  const hash = vaultHashForCode(code);
+  const cleanPhrase =
+    parseFourWordPasskey(phrase)?.phrase ||
+    parseFourWordPasskey(code)?.phrase ||
+    "";
+  // Match browser `getVaultHash` + `MembershipCard.svelte` so the emailed card
+  // carries the exact same name, skin, palette, and DiceBear face as the app.
+  const hash = cleanPhrase
+    ? getSyncRoomId(cleanPhrase)
+    : vaultHashForCode(code);
   if (!hash) return null;
 
-  const identity = generateMemberIdentity(hash, code);
+  const identity = generateMemberIdentity(
+    hash,
+    cleanPhrase || code,
+    cleanPhrase ? { phrase: cleanPhrase } : {},
+  );
   if (identity.isFallback) return null;
 
-  const seed = identity.syncRoomId || hash;
+  const seed = hash;
   const skin = selectSkin(seed);
   const palette = skin?.palette;
 
-  let avatarDataUri = "";
-  try {
-    avatarDataUri = buildPassportAvatar(seed || "ziplist", skin.avatarStyle);
-  } catch {
-    avatarDataUri = "";
+  let resolvedAvatarDataUri = sanitizeEmailAvatarDataUri(avatarDataUri);
+  if (!resolvedAvatarDataUri) {
+    try {
+      resolvedAvatarDataUri = buildPassportAvatar(
+        seed || "ziplist",
+        skin.avatarStyle,
+      );
+    } catch {
+      resolvedAvatarDataUri = "";
+    }
   }
 
   let qrDataUri = "";
@@ -292,6 +371,7 @@ export async function renderPassportCardPng({
       width: 512,
       margin: 0,
       errorCorrectionLevel: "M",
+      color: { dark: "#1e1714", light: "#fffef7" },
     });
     qrDataUri = `data:image/png;base64,${buffer.toString("base64")}`;
   } catch {
@@ -301,24 +381,24 @@ export async function renderPassportCardPng({
   const svg = buildPassportCardSvg({
     appLabel,
     memberName: memberName || identity.name,
-    passkey: phrase || identity.phrase || code,
+    passkey: cleanPhrase || identity.phrase || code,
     initials: initialsFor(memberName || identity.name),
     palette,
     skin,
-    avatarDataUri,
+    avatarDataUri: resolvedAvatarDataUri,
     qrDataUri,
   });
 
+  const fontFiles = ensureBundledFontFiles();
   const { Resvg } = await import("@resvg/resvg-js");
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: WIDTH },
     font: {
-      fontBuffers: [
-        Buffer.from(POPPINS_BOLD_BASE64, "base64"),
-        Buffer.from(JETBRAINS_MONO_BASE64, "base64"),
-      ],
+      fontFiles,
       loadSystemFonts: false,
       defaultFontFamily: "Poppins",
+      sansSerifFamily: "Poppins",
+      monospaceFamily: "JetBrains Mono",
     },
   });
 

@@ -56,7 +56,7 @@ export function buildRenewalEmail({
 <html>
   <body style="margin:0;padding:32px 18px;background:#fffef7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#1e1714;">
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" width="100%" style="max-width:460px;margin:0 auto;">
-      <tr><td style="font-size:12px;font-weight:800;letter-spacing:0.2em;text-transform:uppercase;color:#ad2770;">ZipList Passport</td></tr>
+      <tr><td style="font-size:12px;font-weight:800;letter-spacing:0.2em;text-transform:uppercase;color:#5c514a;">ZipList Passport</td></tr>
       <tr><td style="padding:14px 0 0;font-size:26px;line-height:1.2;font-weight:900;letter-spacing:-0.02em;">${
         expiresOn ? `Runs to ${expiresOn}.` : "Nearly up."
       }</td></tr>

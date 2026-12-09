@@ -446,7 +446,7 @@
   }
 
   .zl-copy-feedback {
-    color: #db2777 !important;
+    color: #5c514a !important;
     font-size: 0.75rem !important;
     font-weight: 800 !important;
     margin: 0.55rem 0 0 !important;

@@ -11,6 +11,7 @@
   import SyncPresence from "$lib/components/ui/SyncPresence.svelte";
   import Confetti from "$lib/components/ui/Confetti.svelte";
   import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
+  import { readCustomPassportAvatar } from "$lib/softstack-passport/avatar.js";
   import {
     getVaultHash,
     readStoredSupporterCode,
@@ -18,10 +19,15 @@
   } from "$lib/services/vaultHashStorage.js";
   import { extractPairingInput } from "$lib/services/realtime/qrHandshakeService.js";
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
+  import {
+    formatPasskeyInput,
+    toEmailAvatarDataUri,
+  } from "$lib/services/realtime/passkeyInput.js";
   import { soundService } from "$lib/services/infrastructure/soundService.js";
   import { hapticService } from "$lib/services/infrastructure/hapticService.js";
 
   const MAX_PASSPORT_CODE_LENGTH = 160;
+  const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
   const MONTH_NAMES = [
     "January",
     "February",
@@ -60,19 +66,30 @@
 
   let confirmingDisconnect = false;
   let passportExpiry = null;
+  let passportIsLifetime = false;
 
-  function readPassportExpiry() {
-    if (!browser) return null;
+  function readPassportTerm() {
+    if (!browser) return { expiry: null, isLifetime: false };
     try {
       const token = getContributorTokenSnapshot();
       const payload = token?.split(".")[1];
-      if (!payload) return null;
+      if (!payload) return { expiry: null, isLifetime: false };
       const json = JSON.parse(
         atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
       );
-      return json?.exp ? new Date(json.exp * 1000) : null;
+      const isLifetime = Boolean(
+        json?.lifetime === true ||
+        json?.source === "voucher" ||
+        json?.exp === undefined ||
+        json?.exp === null,
+      );
+      if (isLifetime) return { expiry: null, isLifetime: true };
+      return {
+        expiry: json?.exp ? new Date(json.exp * 1000) : null,
+        isLifetime: false,
+      };
     } catch {
-      return null;
+      return { expiry: null, isLifetime: false };
     }
   }
 
@@ -89,7 +106,9 @@
 
   function syncStoredPassport() {
     if (!browser) return;
-    passportExpiry = readPassportExpiry();
+    const term = readPassportTerm();
+    passportExpiry = term.expiry;
+    passportIsLifetime = term.isLifetime;
     const stored = readStoredSupporterCode();
     passportCode = stored || "";
     const seed = stored || ($isContributor ? "contributor-active" : "");
@@ -134,11 +153,11 @@
       payload.phrase || payload.code || candidateCode,
     );
     setContributorStatus(true, payload.token || null);
-    if (candidateSyncPhrase) {
-      deviceSyncStore.pairWithPhrase(candidateSyncPhrase);
-    }
+    deviceSyncStore.pairWithPhrase(candidateSyncPhrase || "");
     passportCode = savedCode;
-    passportExpiry = readPassportExpiry();
+    const term = readPassportTerm();
+    passportExpiry = term.expiry;
+    passportIsLifetime = term.isLifetime;
     vaultHash = await getVaultHash(savedCode);
     await deviceSyncStore.enableSync();
     window.history.replaceState({}, "", "/passport");
@@ -234,6 +253,10 @@
     emailError = "";
     try {
       const contributorToken = getContributorTokenSnapshot();
+      const customAvatar = readCustomPassportAvatar(undefined, AVATAR_KEY);
+      const avatarDataUri = customAvatar
+        ? await toEmailAvatarDataUri(customAvatar)
+        : "";
       const headers = { "Content-Type": "application/json" };
       if (contributorToken) {
         headers["x-ziplist-contributor-token"] = contributorToken;
@@ -245,6 +268,7 @@
           email: targetEmail,
           code: targetCode,
           phrase: parseFourWordPasskey(targetCode)?.phrase || "",
+          ...(avatarDataUri ? { avatarDataUri } : {}),
         }),
       });
       const payload = await response.json().catch(() => ({}));
@@ -274,6 +298,7 @@
     passportCode = "";
     vaultHash = "";
     passportExpiry = null;
+    passportIsLifetime = false;
     confirmingDisconnect = false;
     justSynced = false;
     status = "manual";
@@ -413,11 +438,10 @@
           Connect <span class="zl-marker">Passport</span>
         {/if}
       </h1>
-      <p class="text-xs font-bold text-[#525252] sm:text-sm">
+      <p class="text-xs font-bold text-[#5c514a] sm:text-sm">
         {#if isUnlockedView}
           {#if hasPasskey}
-            Scan the QR stamp or tap the 4-word passkey on the card to link
-            another device.
+            Scan the QR or tap the passkey
           {:else}
             Enter the 4-word passkey below to link another device.
           {/if}
@@ -434,10 +458,15 @@
           {passportCode}
           passportPhrase={parsedPhrase}
         />
-        {#if passportExpiryLabel}
+        {#if passportIsLifetime}
           <p
-            class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em]"
-            style:color="var(--zl-vibe-accent-text, #db2777)"
+            class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
+          >
+            Lifetime Passport
+          </p>
+        {:else if passportExpiryLabel}
+          <p
+            class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
           >
             {passportDaysLeft > 0
               ? `Good until ${passportExpiryLabel}`
@@ -454,7 +483,9 @@
         {#if hasPasskey}
           <button
             type="button"
-            class="min-h-12 w-full rounded-xl border-2 border-[#1e1714] bg-[#ffbe0b] px-4 py-3 text-sm font-black text-[#1e1714] shadow-[3px_3px_0_#1e1714] transition-all hover:-translate-y-0.5 hover:bg-[#ffd04a] hover:shadow-[4px_4px_0_#1e1714] active:translate-y-0.5 active:bg-[#f2ac00] active:shadow-[1px_1px_0_#1e1714]"
+            class="min-h-12 w-full rounded-xl border-2 border-[#1e1714] px-4 py-3 text-sm font-black text-[#1e1714] shadow-[3px_3px_0_#1e1714] transition-all hover:-translate-y-0.5 hover:shadow-[4px_4px_0_#1e1714] active:translate-y-0.5 active:shadow-[1px_1px_0_#1e1714] {emailSent
+              ? 'bg-[#ff6ac2] hover:bg-[#ff7ecd] active:bg-[#f052ac]'
+              : 'bg-[#ffbe0b] hover:bg-[#ffd04a] active:bg-[#f2ac00]'}"
             on:click={toggleEmailForm}
             aria-expanded={showEmailForm}
           >
@@ -501,15 +532,6 @@
               {/if}
             </form>
           {/if}
-
-          <button
-            type="button"
-            class="min-h-11 w-full rounded-xl border-[1.5px] border-[#1e1714]/25 bg-[#f6efe2] px-4 py-2.5 text-sm font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.99]"
-            aria-expanded={showWordsForm}
-            on:click={toggleWordsForm}
-          >
-            Use a different passkey
-          </button>
         {:else}
           <button
             type="button"
@@ -536,13 +558,15 @@
               <input
                 id="page-passport-words-input"
                 bind:this={wordsInputEl}
-                bind:value={wordsInput}
+                value={wordsInput}
+                on:input={(e) =>
+                  (wordsInput = formatPasskeyInput(e.currentTarget.value))}
                 type="text"
                 autocapitalize="off"
                 autocorrect="off"
                 spellcheck="false"
                 maxlength={MAX_PASSPORT_CODE_LENGTH}
-                placeholder="e.g. velvet octopus drifts by"
+                placeholder="e.g. velvet-octopus-drifts-by"
                 class="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-3 py-2 text-base font-bold text-[#1e1714] focus:outline-none sm:text-sm"
               />
               <button
@@ -616,8 +640,10 @@
               id="passport_code_input"
               type="text"
               class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-4 font-mono text-base font-bold text-[#1e1714] shadow-[1.5px_1.5px_0px_#1e1714] outline-none transition-all placeholder:text-[#78716c] focus:border-[#ff5ca8] focus:ring-2 focus:ring-pink-200 sm:text-sm"
-              placeholder="e.g. velvet octopus drifts by"
-              bind:value={manualCode}
+              placeholder="e.g. velvet-octopus-drifts-by"
+              value={manualCode}
+              on:input={(e) =>
+                (manualCode = formatPasskeyInput(e.currentTarget.value))}
               autocomplete="off"
               autocapitalize="none"
               spellcheck="false"

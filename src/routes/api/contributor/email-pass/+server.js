@@ -88,10 +88,13 @@ export async function POST(event) {
     }
 
     const rawInput = (body?.phrase ?? body?.code ?? "").toString().trim();
+    const rawAvatarDataUri =
+      typeof body?.avatarDataUri === "string" ? body.avatarDataUri.trim() : "";
     const normalizedCode = normalizeContributorCode(rawInput);
     let canonicalCode = "";
     let canonicalPhrase = "";
     let licenseExpiry = "";
+    let isLifetime = false;
 
     // 1. Authenticated Passport holder: resolve STRICTLY from tokenClaims.sub
     //    so one holder can never query or exfiltrate another holder's SS- ID.
@@ -113,7 +116,10 @@ export async function POST(event) {
           suppliedPhrase === expectedPhrase;
 
         if (matchesOwner) {
-          licenseExpiry = ownedLicense.expiresAt || "";
+          isLifetime = Boolean(
+            ownedLicense.lifetime || ownedLicense.source === "voucher",
+          );
+          licenseExpiry = isLifetime ? "" : ownedLicense.expiresAt || "";
           canonicalCode = expectedCode;
           canonicalPhrase = expectedPhrase;
         }
@@ -137,7 +143,10 @@ export async function POST(event) {
       const activeLicense = await redeemLicenseByPasskey(rawInput);
       if (activeLicense?.checkoutId) {
         await clearPasskeyFailures(rawInput);
-        licenseExpiry = activeLicense.expiresAt || "";
+        isLifetime = Boolean(
+          activeLicense.lifetime || activeLicense.source === "voucher",
+        );
+        licenseExpiry = isLifetime ? "" : activeLicense.expiresAt || "";
         canonicalPhrase = generatePasskeyPhrase(activeLicense.checkoutId);
         canonicalCode = generateLicenseCode(canonicalPhrase);
       } else {
@@ -156,8 +165,10 @@ export async function POST(event) {
       to: email,
       code: canonicalCode,
       phrase: canonicalPhrase,
+      avatarDataUri: rawAvatarDataUri,
       appOrigin: getAppOrigin(event),
       expiresAt: licenseExpiry,
+      lifetime: isLifetime,
     });
 
     if (!result?.sent) {

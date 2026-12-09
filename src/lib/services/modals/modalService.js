@@ -28,6 +28,8 @@ export class ModalService {
     this.closeTimer = null;
     this.switchCloseInFlight = false;
     this.vvHandler = null;
+    this.focusHandler = null;
+    this.focusScrollTimers = [];
 
     // Safety net: if ANY dialog closes and none remain open, restore page.
     // The per-open close listener can be orphaned (e.g. the dialog node is
@@ -94,32 +96,101 @@ export class ModalService {
     return modal;
   }
 
+  scrollFocusedInputIntoView(target = null) {
+    if (!browser) return;
+    const active = target || document.activeElement;
+    if (!(active instanceof HTMLElement)) return;
+    if (!active.matches("input, textarea, select")) return;
+    const dialog = active.closest("dialog.modal[open]");
+    if (!dialog) return;
+
+    const scroller =
+      active.closest(".zl-modal-scroll-area") || active.closest(".modal-box");
+    if (!scroller) return;
+
+    const anchor = active.closest("form") || active;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const inputRect = active.getBoundingClientRect();
+    const margin = 12;
+
+    if (
+      anchorRect.bottom > scrollerRect.bottom - margin ||
+      inputRect.top < scrollerRect.top + margin
+    ) {
+      const targetTop =
+        scroller.scrollTop +
+        (anchorRect.top - scrollerRect.top) -
+        Math.max(margin, (scrollerRect.height - anchorRect.height) / 2);
+      scroller.scrollTo({
+        top: Math.max(0, targetTop),
+        behavior: "smooth",
+      });
+    }
+  }
+
   bindVisualViewport() {
-    if (!browser || !window.visualViewport || this.vvHandler) return;
+    if (!browser || this.vvHandler) return;
     const vv = window.visualViewport;
     const sync = () => {
-      document.documentElement.style.setProperty(
-        "--zl-vvh",
-        `${Math.round(vv.height)}px`,
-      );
-      document.documentElement.style.setProperty(
-        "--zl-vv-top",
-        `${Math.round(vv.offsetTop)}px`,
-      );
+      if (vv) {
+        document.documentElement.style.setProperty(
+          "--zl-vvh",
+          `${Math.round(vv.height)}px`,
+        );
+        document.documentElement.style.setProperty(
+          "--zl-vv-top",
+          `${Math.round(vv.offsetTop)}px`,
+        );
+      }
+      this.scrollFocusedInputIntoView();
     };
     sync();
     this.vvHandler = sync;
-    vv.addEventListener("resize", sync);
-    vv.addEventListener("scroll", sync);
+    if (vv) {
+      vv.addEventListener("resize", sync);
+      vv.addEventListener("scroll", sync);
+    }
+    this.focusHandler = (event) => {
+      const target = event.target;
+      if (
+        !(target instanceof HTMLElement) ||
+        !target.matches("input, textarea, select") ||
+        !target.closest("dialog.modal[open]")
+      ) {
+        return;
+      }
+      this.clearFocusScrollTimers();
+      // iOS Safari animates the keyboard over ~250-300ms; nudge on open and settle.
+      for (const delay of [60, 220, 380]) {
+        const timer = window.setTimeout(() => {
+          this.scrollFocusedInputIntoView(target);
+        }, delay);
+        this.focusScrollTimers.push(timer);
+      }
+    };
+    document.addEventListener("focusin", this.focusHandler, true);
+  }
+
+  clearFocusScrollTimers() {
+    for (const timer of this.focusScrollTimers) {
+      clearTimeout(timer);
+    }
+    this.focusScrollTimers = [];
   }
 
   unbindVisualViewport() {
     if (!browser) return;
+    this.clearFocusScrollTimers();
     if (this.vvHandler && window.visualViewport) {
       window.visualViewport.removeEventListener("resize", this.vvHandler);
       window.visualViewport.removeEventListener("scroll", this.vvHandler);
     }
+    if (this.focusHandler) {
+      document.removeEventListener("focusin", this.focusHandler, true);
+    }
     this.vvHandler = null;
+    this.focusHandler = null;
     document.documentElement.style.removeProperty("--zl-vvh");
     document.documentElement.style.removeProperty("--zl-vv-top");
   }

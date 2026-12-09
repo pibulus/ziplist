@@ -298,6 +298,15 @@
     const toCopy =
       identity.phrase || effectivePassportCode || identity.memberId;
     if (!toCopy) return;
+    // Flash-reveal the 4 words briefly when copying from a masked card so the
+    // holder sees what landed on the clipboard instead of staring at dots.
+    if (!revealed && identity.phrase) {
+      revealed = true;
+      if (revealTimer) clearTimeout(revealTimer);
+      revealTimer = setTimeout(() => {
+        revealed = false;
+      }, 3500);
+    }
     const success = await copyTextToClipboard(toCopy);
     if (success) {
       idCopied = true;
@@ -361,11 +370,13 @@
   function toggleReveal() {
     if (isPreview) return;
     revealed = !revealed;
+    soundService?.select?.();
+    hapticService?.impact?.("light") || hapticService?.selection?.();
     if (revealTimer) clearTimeout(revealTimer);
     if (revealed) {
       revealTimer = setTimeout(() => {
         revealed = false;
-      }, 10000);
+      }, 8000);
     }
   }
 
@@ -465,3 +476,22 @@
     />
   {/key}
 {/if}
+
+<style>
+  /* Give the Reveal pill a real thumb hitbox on touch devices so tapping it
+     never misses into the surrounding copy-on-tap chip. */
+  :global(.passport-reveal-btn) {
+    position: relative;
+    z-index: 4;
+    padding: 0.22rem 0.5rem;
+    font-size: 9.5px;
+    border-radius: 0.35rem;
+    touch-action: manipulation;
+  }
+
+  :global(.passport-reveal-btn::after) {
+    content: "";
+    position: absolute;
+    inset: -11px -9px;
+  }
+</style>

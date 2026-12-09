@@ -68,11 +68,16 @@ function createDeviceSyncStore() {
   let socket = null;
   let roomKey = null;
   let roomSecret = "";
+  let isDeriving = false;
+  let activeHost = "";
+  let activeRoomId = "";
+  let lastPeerCount = 0;
   let connectAttempt = 0;
   let debounceTimer = null;
   let isApplyingRemote = false;
   let listsUnsubscribe = null;
   let contributorUnsubscribe = null;
+  let lifecycleBound = false;
   const CATCH_UP_GRACE_MS = 1500;
   let heardCatchUp = false;
   let catchUpTimer = null;
@@ -115,6 +120,36 @@ function createDeviceSyncStore() {
     }
     roomKey = null;
     roomSecret = "";
+    activeHost = "";
+    activeRoomId = "";
+    lastPeerCount = 0;
+    isDeriving = false;
+  }
+
+  async function fetchRelayCatchUp(attempt) {
+    if (!activeHost || !activeRoomId || !roomKey || heardCatchUp) return false;
+    try {
+      const protocol =
+        activeHost.startsWith("localhost") ||
+        activeHost.startsWith("127.0.0.1") ||
+        activeHost.startsWith("192.168.") ||
+        activeHost.startsWith("10.")
+          ? "http"
+          : "https";
+      const res = await fetch(
+        `${protocol}://${activeHost}/parties/main/${encodeURIComponent(activeRoomId)}`,
+        { cache: "no-store" },
+      );
+      if (attempt !== connectAttempt || heardCatchUp || !res.ok) return false;
+      const envelope = await res.json().catch(() => null);
+      if (envelope && envelope.ct && envelope.iv) {
+        await handleRemoteEnvelope(envelope);
+        return true;
+      }
+    } catch {
+      // Relay catch-up is best-effort; WebSocket handles live sync.
+    }
+    return false;
   }
 
   /**
@@ -145,15 +180,18 @@ function createDeviceSyncStore() {
     const secret = phrase ? `${code}:${phrase}` : code;
     if (
       secret === roomSecret &&
-      socket &&
-      socket.readyState === PartySocket.OPEN
+      (isDeriving ||
+        (socket &&
+          (socket.readyState === PartySocket.OPEN ||
+            socket.readyState === PartySocket.CONNECTING)))
     ) {
       return;
     }
 
-    roomSecret = secret;
     const attempt = ++connectAttempt;
     closeSocket();
+    roomSecret = secret;
+    isDeriving = true;
     update((s) => ({
       ...s,
       status: "connecting",
@@ -171,6 +209,7 @@ function createDeviceSyncStore() {
       console.warn("[DeviceSync] Could not derive sync room:", err);
       if (attempt === connectAttempt) {
         roomSecret = "";
+        isDeriving = false;
         update((s) => ({
           ...s,
           status: "error",
@@ -182,7 +221,10 @@ function createDeviceSyncStore() {
 
     if (attempt !== connectAttempt) return;
 
+    isDeriving = false;
     roomKey = room.key;
+    activeHost = host;
+    activeRoomId = room.roomId;
     update((s) => ({
       ...s,
       roomId: room.roomId,
@@ -208,12 +250,18 @@ function createDeviceSyncStore() {
 
         // Prompt presence count
         socket.send(JSON.stringify({ type: "hello" }));
-        // Hear the room's catch-up first, and speak only if nothing arrives.
+        // Hear the room's catch-up first; if the WS catch-up didn't land yet,
+        // pull via HTTP before deciding whether to seed the room with local lists.
         heardCatchUp = false;
         if (catchUpTimer) clearTimeout(catchUpTimer);
-        catchUpTimer = setTimeout(() => {
+        catchUpTimer = setTimeout(async () => {
           catchUpTimer = null;
-          if (!heardCatchUp) void pushLocalEnvelope();
+          if (attempt !== connectAttempt || heardCatchUp) return;
+          const pulled = await fetchRelayCatchUp(attempt);
+          if (attempt !== connectAttempt) return;
+          if (!pulled && !heardCatchUp) {
+            void pushLocalEnvelope({ allowEmpty: false });
+          }
         }, CATCH_UP_GRACE_MS);
       });
 
@@ -230,7 +278,14 @@ function createDeviceSyncStore() {
             const count = Array.isArray(message.data)
               ? message.data.length
               : Number(message.data?.count) || 1;
+            const peerJoined = count > lastPeerCount && count > 1;
+            lastPeerCount = count;
             update((s) => ({ ...s, peerCount: count, peers: count }));
+            if (peerJoined) {
+              // Another screen just arrived; ensure our real lists are offered
+              // even if the relay DO was cold or restarted since we last edited.
+              void pushLocalEnvelope({ allowEmpty: false });
+            }
           } else if (
             message.type === LIVE_MESSAGE_TYPES.SYNC_ENVELOPE ||
             message.type === "sync_envelope" ||
@@ -368,8 +423,10 @@ function createDeviceSyncStore() {
 
   /**
    * Push current collection as an encrypted envelope to the relay.
+   * When `allowEmpty` is false (initial catch-up seed / peer join), a fresh
+   * browser with only the pristine starter list never overwrites the room.
    */
-  async function pushLocalEnvelope() {
+  async function pushLocalEnvelope({ allowEmpty = true } = {}) {
     if (!socket || socket.readyState !== PartySocket.OPEN) return;
     if (isApplyingRemote) {
       schedulePush();
@@ -379,6 +436,16 @@ function createDeviceSyncStore() {
     if (!roomKey) return;
 
     try {
+      if (!allowEmpty) {
+        const plainBundle = await listsStore.exportCollectionBundle();
+        const hasLists = (plainBundle?.lists?.length || 0) > 0;
+        const hasTombstones =
+          Object.keys(plainBundle?.deletedListIds || {}).length > 0;
+        if (!hasLists && !hasTombstones) {
+          return;
+        }
+      }
+
       const envelope = await listsStore.exportCollectionBundle(roomKey);
       if (envelope && socket?.readyState === PartySocket.OPEN) {
         socket.send(JSON.stringify(envelope));
@@ -406,9 +473,9 @@ function createDeviceSyncStore() {
     });
   }
 
-  function setPrivatePhrase(value) {
+  function writePrivatePhrase(value) {
     const phrase = normalizeSyncPhrase(value);
-    if (phrase && !isValidSyncPhrase(phrase)) return false;
+    if (phrase && !isValidSyncPhrase(phrase)) return null;
     if (browser) {
       try {
         if (phrase) {
@@ -425,6 +492,12 @@ function createDeviceSyncStore() {
       privatePhrase: phrase,
       shareUrl: s.code ? buildDeviceSyncUrl({ code: s.code, phrase }) : "",
     }));
+    return phrase;
+  }
+
+  function setPrivatePhrase(value) {
+    const phrase = writePrivatePhrase(value);
+    if (phrase === null) return false;
     if (get(isContributor)) void connect();
     return true;
   }
@@ -443,20 +516,26 @@ function createDeviceSyncStore() {
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok || !payload.valid) {
+        toast(
+          payload.error ||
+            "Could not link Passport. Try entering the 4-word passkey.",
+          "warning",
+        );
         return false;
       }
       const canonicalCode = payload.phrase || payload.code || code;
       const token = payload.token || null;
+      // Align private phrase before connecting so a stale SYNC_PRIVATE_PHRASE
+      // from an older build never strands this device in a separate empty room.
+      writePrivatePhrase(phrase || "");
       saveStoredSupporterCode(canonicalCode);
       setContributorStatus(true, token);
-      if (phrase) {
-        setPrivatePhrase(phrase);
-      }
       refreshStoreState();
       await connect();
-      toast("Devices linked! ✨");
+      toast("Devices linked");
       return true;
     } catch {
+      toast("Link paused — check connection and try once more.", "warning");
       return false;
     }
   }
@@ -536,6 +615,24 @@ function createDeviceSyncStore() {
     handleIncomingUrl();
   }
 
+  function handleLifecycleWake() {
+    if (!browser || !get(isContributor) || !readStoredSupporterCode()) return;
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    if (!socket || socket.readyState !== PartySocket.OPEN) {
+      void connect();
+      return;
+    }
+    // Pull any missed catch-up on wake (e.g. mobile Safari resuming from background)
+    const attempt = connectAttempt;
+    heardCatchUp = false;
+    void fetchRelayCatchUp(attempt);
+  }
+
   return {
     subscribe,
     connect,
@@ -556,6 +653,11 @@ function createDeviceSyncStore() {
       if (!hashListenerBound) {
         window.addEventListener("hashchange", onHashChange);
         hashListenerBound = true;
+      }
+      if (!lifecycleBound) {
+        document.addEventListener("visibilitychange", handleLifecycleWake);
+        window.addEventListener("online", handleLifecycleWake);
+        lifecycleBound = true;
       }
 
       if (contributorUnsubscribe) contributorUnsubscribe();

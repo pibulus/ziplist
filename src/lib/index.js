@@ -112,17 +112,41 @@ export const isContributor = derived(contributor, ($contributor) => {
   return $contributor === "true" && contributorExpiryOk();
 });
 
+function readTokenClaims(token) {
+  if (!browser || typeof token !== "string") return null;
+  try {
+    const payload = token.split(".")[1];
+    if (!payload) return null;
+    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+  } catch {
+    return null;
+  }
+}
+
 export function setContributorStatus(isUnlocked, token = null) {
   contributor.set(isUnlocked ? "true" : "false");
 
   if (token) {
     contributorToken.set(token);
     if (browser) {
-      // Match the one-time Passport's lifetime-length term, not room retention.
-      localStorage.setItem(
-        CONSTANTS.STORAGE_KEYS.CONTRIBUTOR_EXPIRES,
-        String(Date.now() + CONTRIBUTOR_TERM_MS),
+      const claims = readTokenClaims(token);
+      const isLifetime = Boolean(
+        claims?.lifetime === true ||
+        claims?.source === "voucher" ||
+        (claims && claims.exp === undefined),
       );
+      if (isLifetime) {
+        localStorage.removeItem(CONSTANTS.STORAGE_KEYS.CONTRIBUTOR_EXPIRES);
+      } else {
+        const expiresAtMs =
+          typeof claims?.exp === "number" && Number.isFinite(claims.exp)
+            ? claims.exp * 1000
+            : Date.now() + CONTRIBUTOR_TERM_MS;
+        localStorage.setItem(
+          CONSTANTS.STORAGE_KEYS.CONTRIBUTOR_EXPIRES,
+          String(expiresAtMs),
+        );
+      }
     }
   } else if (!isUnlocked) {
     contributorToken.set("");
