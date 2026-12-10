@@ -2,7 +2,7 @@
 import { derived, writable } from "svelte/store";
 import { browser } from "$app/environment";
 import { env as publicEnv } from "$env/dynamic/public";
-import * as CONSTANTS from "./constants";
+import * as CONSTANTS from "./constants.js";
 import { PRICING } from "./config/pricing.js";
 import { healPoisonedPassportStorage } from "./services/vaultHashStorage.js";
 
@@ -112,15 +112,46 @@ export const isContributor = derived(contributor, ($contributor) => {
   return $contributor === "true" && contributorExpiryOk();
 });
 
+function decodeTokenPayload(payload) {
+  const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+  if (typeof atob === "function") {
+    return atob(normalized);
+  }
+  return Buffer.from(normalized, "base64").toString("utf8");
+}
+
 function readTokenClaims(token) {
-  if (!browser || typeof token !== "string") return null;
+  if (typeof token !== "string") return null;
   try {
     const payload = token.split(".")[1];
     if (!payload) return null;
-    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    return JSON.parse(decodeTokenPayload(payload));
   } catch {
     return null;
   }
+}
+
+export function isLifetimeTokenClaims(claims) {
+  return Boolean(claims?.lifetime === true || claims?.source === "voucher");
+}
+
+/**
+ * Read the contributor passport term from a signed token. Only explicit
+ * lifetime/voucher tokens are treated as lifetime; legacy tokens without `exp`
+ * keep the standard annual client-side term.
+ */
+export function readContributorTerm(token = getContributorTokenSnapshot()) {
+  const claims = readTokenClaims(token);
+  if (!claims) return { expiry: null, isLifetime: false };
+  if (isLifetimeTokenClaims(claims)) {
+    return { expiry: null, isLifetime: true };
+  }
+  const hasValidExp =
+    typeof claims.exp === "number" && Number.isFinite(claims.exp);
+  return {
+    expiry: hasValidExp ? new Date(claims.exp * 1000) : null,
+    isLifetime: false,
+  };
 }
 
 export function setContributorStatus(isUnlocked, token = null) {
@@ -130,12 +161,7 @@ export function setContributorStatus(isUnlocked, token = null) {
     contributorToken.set(token);
     if (browser) {
       const claims = readTokenClaims(token);
-      const isLifetime = Boolean(
-        claims?.lifetime === true ||
-        claims?.source === "voucher" ||
-        (claims && claims.exp === undefined),
-      );
-      if (isLifetime) {
+      if (isLifetimeTokenClaims(claims)) {
         localStorage.removeItem(CONSTANTS.STORAGE_KEYS.CONTRIBUTOR_EXPIRES);
       } else {
         const expiresAtMs =

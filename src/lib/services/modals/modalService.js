@@ -27,9 +27,11 @@ export class ModalService {
     this.isClosing = false;
     this.closeTimer = null;
     this.switchCloseInFlight = false;
-    this.vvHandler = null;
+    this.vvResizeHandler = null;
+    this.vvScrollHandler = null;
+    this.lastVvHeight = null;
     this.focusHandler = null;
-    this.focusScrollTimers = [];
+    this.focusScrollTimer = null;
 
     // Safety net: if ANY dialog closes and none remain open, restore page.
     // The per-open close listener can be orphaned (e.g. the dialog node is
@@ -124,32 +126,44 @@ export class ModalService {
         Math.max(margin, (scrollerRect.height - anchorRect.height) / 2);
       scroller.scrollTo({
         top: Math.max(0, targetTop),
-        behavior: "smooth",
+        behavior: "auto",
       });
     }
   }
 
   bindVisualViewport() {
-    if (!browser || this.vvHandler) return;
+    if (!browser || this.vvResizeHandler) return;
     const vv = window.visualViewport;
-    const sync = () => {
-      if (vv) {
-        document.documentElement.style.setProperty(
-          "--zl-vvh",
-          `${Math.round(vv.height)}px`,
-        );
-        document.documentElement.style.setProperty(
-          "--zl-vv-top",
-          `${Math.round(vv.offsetTop)}px`,
-        );
-      }
-      this.scrollFocusedInputIntoView();
+    const syncVars = () => {
+      if (!vv) return;
+      document.documentElement.style.setProperty(
+        "--zl-vvh",
+        `${Math.round(vv.height)}px`,
+      );
+      document.documentElement.style.setProperty(
+        "--zl-vv-top",
+        `${Math.round(vv.offsetTop)}px`,
+      );
     };
-    sync();
-    this.vvHandler = sync;
+    const handleResize = () => {
+      const prevHeight = this.lastVvHeight;
+      syncVars();
+      if (vv) {
+        this.lastVvHeight = vv.height;
+        // Only nudge the active input when the viewport shrank (keyboard opened),
+        // never on manual user scrolls inside the modal.
+        if (prevHeight !== null && vv.height < prevHeight - 40) {
+          this.scrollFocusedInputIntoView();
+        }
+      }
+    };
+    this.lastVvHeight = vv ? vv.height : null;
+    syncVars();
+    this.vvResizeHandler = handleResize;
+    this.vvScrollHandler = syncVars;
     if (vv) {
-      vv.addEventListener("resize", sync);
-      vv.addEventListener("scroll", sync);
+      vv.addEventListener("resize", handleResize);
+      vv.addEventListener("scroll", syncVars);
     }
     this.focusHandler = (event) => {
       const target = event.target;
@@ -161,35 +175,45 @@ export class ModalService {
         return;
       }
       this.clearFocusScrollTimers();
-      // iOS Safari animates the keyboard over ~250-300ms; nudge on open and settle.
-      for (const delay of [60, 220, 380]) {
-        const timer = window.setTimeout(() => {
-          this.scrollFocusedInputIntoView(target);
-        }, delay);
-        this.focusScrollTimers.push(timer);
-      }
+      // iOS Safari animates the keyboard over ~250ms; settle once after focus.
+      this.focusScrollTimer = window.setTimeout(() => {
+        this.focusScrollTimer = null;
+        this.scrollFocusedInputIntoView(target);
+      }, 260);
     };
     document.addEventListener("focusin", this.focusHandler, true);
   }
 
   clearFocusScrollTimers() {
-    for (const timer of this.focusScrollTimers) {
-      clearTimeout(timer);
+    if (this.focusScrollTimer) {
+      clearTimeout(this.focusScrollTimer);
+      this.focusScrollTimer = null;
     }
-    this.focusScrollTimers = [];
   }
 
   unbindVisualViewport() {
     if (!browser) return;
     this.clearFocusScrollTimers();
-    if (this.vvHandler && window.visualViewport) {
-      window.visualViewport.removeEventListener("resize", this.vvHandler);
-      window.visualViewport.removeEventListener("scroll", this.vvHandler);
+    if (window.visualViewport) {
+      if (this.vvResizeHandler) {
+        window.visualViewport.removeEventListener(
+          "resize",
+          this.vvResizeHandler,
+        );
+      }
+      if (this.vvScrollHandler) {
+        window.visualViewport.removeEventListener(
+          "scroll",
+          this.vvScrollHandler,
+        );
+      }
     }
     if (this.focusHandler) {
       document.removeEventListener("focusin", this.focusHandler, true);
     }
-    this.vvHandler = null;
+    this.vvResizeHandler = null;
+    this.vvScrollHandler = null;
+    this.lastVvHeight = null;
     this.focusHandler = null;
     document.documentElement.style.removeProperty("--zl-vvh");
     document.documentElement.style.removeProperty("--zl-vv-top");

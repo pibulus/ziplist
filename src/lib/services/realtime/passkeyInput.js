@@ -26,8 +26,7 @@ export function formatPasskeyInput(rawValue) {
     .toLowerCase()
     .replace(/[^a-z0-9\s_-]/g, "")
     .split(/[\s_-]+/)
-    .filter(Boolean)
-    .slice(0, 4);
+    .filter(Boolean);
 
   if (words.length === 0) return "";
   const joined = words.join("-");
@@ -35,6 +34,53 @@ export function formatPasskeyInput(rawValue) {
     return `${joined}-`;
   }
   return joined;
+}
+
+/**
+ * Format a passkey input while computing the matching caret offset so editing
+ * an earlier word never jumps the cursor to the end of the field.
+ */
+export function formatPasskeyInputWithCaret(rawValue, selectionStart = null) {
+  const raw = String(rawValue ?? "");
+  const value = formatPasskeyInput(raw);
+  if (typeof selectionStart !== "number" || !Number.isFinite(selectionStart)) {
+    return { value, caret: value.length };
+  }
+  const clampedStart = Math.max(0, Math.min(selectionStart, raw.length));
+  if (value === raw) {
+    return { value, caret: clampedStart };
+  }
+  const prefixFormatted = formatPasskeyInput(raw.slice(0, clampedStart));
+  return {
+    value,
+    caret: Math.max(0, Math.min(prefixFormatted.length, value.length)),
+  };
+}
+
+/**
+ * Apply auto-dash passkey formatting to an `<input>` event without interrupting
+ * active IME composition or losing the user's caret position.
+ */
+export function applyPasskeyInputEvent(event) {
+  const input = event?.currentTarget;
+  if (!input) return "";
+  if (event.isComposing) {
+    return input.value;
+  }
+  const raw = input.value;
+  const selectionStart = input.selectionStart;
+  const { value, caret } = formatPasskeyInputWithCaret(raw, selectionStart);
+  if (value !== raw) {
+    input.value = value;
+    if (typeof input.setSelectionRange === "function") {
+      try {
+        input.setSelectionRange(caret, caret);
+      } catch {
+        // Some non-text inputs disallow setSelectionRange.
+      }
+    }
+  }
+  return value;
 }
 
 /**

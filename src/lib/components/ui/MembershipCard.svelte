@@ -11,6 +11,7 @@
   import {
     deriveLegacyPhrase,
     generateMemberIdentity,
+    maskPassphrase,
     parseFourWordPasskey,
   } from "$lib/softstack-passport/index.js";
   import {
@@ -134,9 +135,43 @@
     qrUrl: passportSyncUrl,
     qrImageUrl: passportQrImageUrl,
     reducedMotion,
-    revealed: isPreview ? true : revealed,
+    // Keep reveal state out of {@html markup} so Reveal/Hide and copy-flash
+    // patch the passkey in-place without tearing down the card DOM.
+    revealed: isPreview,
     showQr,
   });
+
+  function applyRevealState(targetCard, isRevealed, currentIdentity) {
+    if (!targetCard || !currentIdentity) return;
+    const phrase = currentIdentity.phrase || "";
+    if (!phrase) return;
+    const effectiveRevealed = isPreview ? true : Boolean(isRevealed);
+    const idEl = targetCard.querySelector(".passport-member-id");
+    if (idEl) {
+      const nextText = effectiveRevealed ? phrase : maskPassphrase(phrase);
+      if (idEl.textContent !== nextText) {
+        idEl.textContent = nextText;
+      }
+    }
+    const revealBtn = targetCard.querySelector("[data-passport-reveal]");
+    if (revealBtn) {
+      revealBtn.setAttribute(
+        "aria-pressed",
+        effectiveRevealed ? "true" : "false",
+      );
+      const nextLabel = effectiveRevealed ? "Hide" : "Reveal";
+      if (revealBtn.textContent !== nextLabel) {
+        revealBtn.textContent = nextLabel;
+      }
+    }
+    if (effectiveRevealed) {
+      targetCard.setAttribute("data-passport-phrase", phrase);
+      targetCard.removeAttribute("data-passport-masked");
+    } else {
+      targetCard.removeAttribute("data-passport-phrase");
+      targetCard.setAttribute("data-passport-masked", "true");
+    }
+  }
 
   function applyActiveSkin(targetCard, nextSkin, nextAvatarUri) {
     if (!targetCard || !nextSkin) return;
@@ -228,6 +263,7 @@
     avatarInputEl = hostEl?.querySelector(".avatar-input") || null;
     if (cardEl) {
       applyActiveSkin(cardEl, activeSkin, activeAvatarUri);
+      applyRevealState(cardEl, revealed, identity);
       cardEl.classList.toggle("is-squishing", isSquishing);
       cardEl.classList.toggle("is-copied", idCopied);
       cardEl.style.setProperty("--hovered", isHovered ? "1" : "0");
@@ -236,9 +272,10 @@
 
   afterUpdate(syncCard);
 
-  // These live outside the markup so copying, squishing, and skin-shuffling
-  // never re-render {@html markup}.
+  // These live outside the markup so copying, squishing, revealing, and
+  // skin-shuffling never re-render {@html markup}.
   $: if (cardEl) applyActiveSkin(cardEl, activeSkin, activeAvatarUri);
+  $: if (cardEl) applyRevealState(cardEl, revealed, identity);
   $: if (cardEl) cardEl.classList.toggle("is-copied", idCopied);
   $: if (cardEl) cardEl.classList.toggle("is-squishing", isSquishing);
 
@@ -474,20 +511,15 @@
 {/if}
 
 <style>
-  /* Give the Reveal pill a real thumb hitbox on touch devices so tapping it
-     never misses into the surrounding copy-on-tap chip. */
+  /* Keep the Reveal pill easy to tap without bleeding an overlapping
+     negative-inset hitbox onto the passkey line below. */
   :global(.passport-reveal-btn) {
     position: relative;
     z-index: 4;
-    padding: 0.22rem 0.5rem;
+    padding: 0.25rem 0.55rem;
+    min-height: 22px;
     font-size: 9.5px;
     border-radius: 0.35rem;
     touch-action: manipulation;
-  }
-
-  :global(.passport-reveal-btn::after) {
-    content: "";
-    position: absolute;
-    inset: -11px -9px;
   }
 </style>

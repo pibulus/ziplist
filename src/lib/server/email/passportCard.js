@@ -25,49 +25,113 @@ import { vaultHashForCode } from "$lib/server/contributor/licenseCrypto.js";
 import { JETBRAINS_MONO_BASE64, POPPINS_BOLD_BASE64 } from "./fontData.js";
 
 // `@resvg/resvg-js` v2.6.x only reads font paths via `fontFiles` (it silently
-// ignores `fontBuffers`), so materialize the bundled TTFs once into tmpdir.
+// ignores `fontBuffers`), so materialize the bundled TTFs once into tmpdir
+// using atomic write+rename to avoid concurrent cold-start races.
 let cachedFontFiles = null;
 function ensureBundledFontFiles() {
   if (
     cachedFontFiles &&
-    cachedFontFiles.every((filePath) => fs.existsSync(filePath))
+    cachedFontFiles.every((filePath) => {
+      try {
+        return fs.statSync(filePath).size > 0;
+      } catch {
+        return false;
+      }
+    })
   ) {
     return cachedFontFiles;
   }
 
-  const fontDir = path.join(os.tmpdir(), "ziplist-passport-fonts-v1");
-  fs.mkdirSync(fontDir, { recursive: true });
-  const specs = [
-    ["poppins-bold.ttf", POPPINS_BOLD_BASE64],
-    ["jetbrains-mono-bold.ttf", JETBRAINS_MONO_BASE64],
-  ];
+  try {
+    const fontDir = path.join(os.tmpdir(), "ziplist-passport-fonts-v1");
+    fs.mkdirSync(fontDir, { recursive: true });
+    const specs = [
+      ["poppins-bold.ttf", POPPINS_BOLD_BASE64],
+      ["jetbrains-mono-bold.ttf", JETBRAINS_MONO_BASE64],
+    ];
 
-  cachedFontFiles = specs.map(([filename, base64]) => {
-    const filePath = path.join(fontDir, filename);
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
-      fs.writeFileSync(filePath, Buffer.from(base64, "base64"));
-    }
-    return filePath;
-  });
+    cachedFontFiles = specs.map(([filename, base64]) => {
+      const filePath = path.join(fontDir, filename);
+      const bytes = Buffer.from(base64, "base64");
+      let needsWrite = true;
+      try {
+        needsWrite = fs.statSync(filePath).size !== bytes.length;
+      } catch {
+        needsWrite = true;
+      }
+      if (needsWrite) {
+        const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
+        try {
+          fs.writeFileSync(tmpPath, bytes);
+          fs.renameSync(tmpPath, filePath);
+        } catch (err) {
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore cleanup failure
+          }
+          throw err;
+        }
+      }
+      return filePath;
+    });
 
-  return cachedFontFiles;
+    return cachedFontFiles;
+  } catch (err) {
+    console.warn("[passportCard] Failed to materialize bundled fonts:", err);
+    cachedFontFiles = null;
+    return [];
+  }
 }
 
 const VALID_RASTER_AVATAR_RE =
-  /^data:image\/(?:png|jpeg|jpg);base64,[a-z0-9+/=\s]+$/i;
+  /^data:image\/(png|jpeg|jpg);base64,([a-z0-9+/=\s]+)$/i;
 const MAX_EMAIL_AVATAR_LENGTH = 120_000;
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+
+function hasValidRasterSignature(mimeSubtype, bytes) {
+  if (!bytes || bytes.length < 24) return false;
+  if (mimeSubtype === "png") {
+    return (
+      bytes.subarray(0, 8).equals(PNG_SIGNATURE) &&
+      bytes.subarray(12, 16).toString("ascii") === "IHDR"
+    );
+  }
+  // JPEG SOI (FF D8 FF) + EOI marker (FF D9) so truncated/corrupt payloads
+  // fall back to the DiceBear avatar instead of rendering a blank box.
+  return (
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff &&
+    bytes.includes(Buffer.from([0xff, 0xd9]))
+  );
+}
 
 export function sanitizeEmailAvatarDataUri(value) {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
-  if (
-    !trimmed ||
-    trimmed.length > MAX_EMAIL_AVATAR_LENGTH ||
-    !VALID_RASTER_AVATAR_RE.test(trimmed)
-  ) {
+  if (!trimmed || trimmed.length > MAX_EMAIL_AVATAR_LENGTH) {
     return "";
   }
-  return trimmed;
+  const match = VALID_RASTER_AVATAR_RE.exec(trimmed);
+  if (!match) return "";
+
+  const subtype = match[1].toLowerCase();
+  const base64Body = match[2].replace(/\s+/g, "");
+  if (!base64Body || base64Body.length % 4 === 1) return "";
+
+  let bytes;
+  try {
+    bytes = Buffer.from(base64Body, "base64");
+  } catch {
+    return "";
+  }
+  if (!hasValidRasterSignature(subtype, bytes)) {
+    return "";
+  }
+  return `data:image/${subtype};base64,${base64Body}`;
 }
 
 // 342×216 CSS px (the card's own aspect) at 3× for a crisp retina email image.
@@ -395,7 +459,7 @@ export async function renderPassportCardPng({
     fitTo: { mode: "width", value: WIDTH },
     font: {
       fontFiles,
-      loadSystemFonts: false,
+      loadSystemFonts: fontFiles.length === 0,
       defaultFontFamily: "Poppins",
       sansSerifFamily: "Poppins",
       monospaceFamily: "JetBrains Mono",

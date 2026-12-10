@@ -99,6 +99,9 @@ export async function POST(event) {
             phrase,
             appUrl,
             expiresAt: license?.expiresAt || "",
+            lifetime: Boolean(
+              license?.lifetime || license?.source === "voucher",
+            ),
             idempotencyKey: `ziplist-passport/${paidCheckout.id}`,
           });
           if (result.sent) await markCheckoutEmailSent(paidCheckout.id);

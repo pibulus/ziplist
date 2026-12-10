@@ -4,6 +4,7 @@
   import {
     getContributorTokenSnapshot,
     isContributor,
+    readContributorTerm,
     setContributorStatus,
   } from "$lib";
   import { Mascot } from "$lib/components/ui";
@@ -20,7 +21,7 @@
   import { extractPairingInput } from "$lib/services/realtime/qrHandshakeService.js";
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
   import {
-    formatPasskeyInput,
+    applyPasskeyInputEvent,
     toEmailAvatarDataUri,
   } from "$lib/services/realtime/passkeyInput.js";
   import { soundService } from "$lib/services/infrastructure/soundService.js";
@@ -68,31 +69,6 @@
   let passportExpiry = null;
   let passportIsLifetime = false;
 
-  function readPassportTerm() {
-    if (!browser) return { expiry: null, isLifetime: false };
-    try {
-      const token = getContributorTokenSnapshot();
-      const payload = token?.split(".")[1];
-      if (!payload) return { expiry: null, isLifetime: false };
-      const json = JSON.parse(
-        atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
-      );
-      const isLifetime = Boolean(
-        json?.lifetime === true ||
-        json?.source === "voucher" ||
-        json?.exp === undefined ||
-        json?.exp === null,
-      );
-      if (isLifetime) return { expiry: null, isLifetime: true };
-      return {
-        expiry: json?.exp ? new Date(json.exp * 1000) : null,
-        isLifetime: false,
-      };
-    } catch {
-      return { expiry: null, isLifetime: false };
-    }
-  }
-
   $: passportExpiryLabel = passportExpiry
     ? `${passportExpiry.getUTCDate()} ${MONTH_NAMES[passportExpiry.getUTCMonth()]} ${passportExpiry.getUTCFullYear()}`
     : "";
@@ -106,7 +82,7 @@
 
   function syncStoredPassport() {
     if (!browser) return;
-    const term = readPassportTerm();
+    const term = readContributorTerm();
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
     const stored = readStoredSupporterCode();
@@ -155,7 +131,7 @@
     setContributorStatus(true, payload.token || null);
     deviceSyncStore.pairWithPhrase(candidateSyncPhrase || "");
     passportCode = savedCode;
-    const term = readPassportTerm();
+    const term = readContributorTerm();
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
     vaultHash = await getVaultHash(savedCode);
@@ -553,8 +529,7 @@
                 id="page-passport-words-input"
                 bind:this={wordsInputEl}
                 value={wordsInput}
-                on:input={(e) =>
-                  (wordsInput = formatPasskeyInput(e.currentTarget.value))}
+                on:input={(e) => (wordsInput = applyPasskeyInputEvent(e))}
                 type="text"
                 autocapitalize="off"
                 autocorrect="off"
@@ -636,8 +611,7 @@
               class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-4 font-mono text-base font-bold text-[#1e1714] shadow-[1.5px_1.5px_0px_#1e1714] outline-none transition-all placeholder:text-[#78716c] focus:border-[#ff5ca8] focus:ring-2 focus:ring-pink-200 sm:text-sm"
               placeholder="e.g. velvet-octopus-drifts-by"
               value={manualCode}
-              on:input={(e) =>
-                (manualCode = formatPasskeyInput(e.currentTarget.value))}
+              on:input={(e) => (manualCode = applyPasskeyInputEvent(e))}
               autocomplete="off"
               autocapitalize="none"
               spellcheck="false"

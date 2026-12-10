@@ -105,7 +105,7 @@ const {
 } = await import("../services/vaultHashStorage.js");
 const { extractPairingInput } =
   await import("../services/realtime/qrHandshakeService.js");
-const { formatPasskeyInput } =
+const { formatPasskeyInput, formatPasskeyInputWithCaret } =
   await import("../services/realtime/passkeyInput.js");
 const { promptManager } =
   await import("../services/transcription/promptManager.js");
@@ -789,6 +789,91 @@ const renderedPrompt = promptManager.getPrompt("transcribeAudio", {
 assert.match(renderedPrompt, /listening ear inside ZipList/);
 assert.doesNotMatch(renderedPrompt, /matey|Victorian|l33t/i);
 
+// 8. Audit regressions: avatar magic bytes, caret-safe passkey input, legacy token term
+const { sanitizeEmailAvatarDataUri } = await import("./email/passportCard.js");
+const { readContributorTerm } = await import("../index.js");
+
+// Corrupt base64 PNG/JPEG must fall back to DiceBear instead of rendering blank in resvg
+assert.equal(
+  sanitizeEmailAvatarDataUri("data:image/png;base64,bm90LWEtcG5n"),
+  "",
+  "corrupt PNG payload must be rejected",
+);
+assert.equal(
+  sanitizeEmailAvatarDataUri("data:image/jpeg;base64,bm90LWEtanBlZw=="),
+  "",
+  "corrupt JPEG payload must be rejected",
+);
+const fakeValidPng = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+  Buffer.from("IHDR", "ascii"),
+  Buffer.alloc(16, 0),
+]);
+const pngUri = `data:image/png;base64,${fakeValidPng.toString("base64")}`;
+assert.equal(
+  sanitizeEmailAvatarDataUri(pngUri),
+  pngUri,
+  "valid PNG magic+IHDR data URI should pass",
+);
+assert.equal(
+  sanitizeEmailAvatarDataUri(pngUri.replace("image/png", "image/jpeg")),
+  "",
+  "PNG bytes declared as JPEG must be rejected",
+);
+const fakeValidJpeg = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  Buffer.alloc(24, 0x11),
+  Buffer.from([0xff, 0xd9]),
+]);
+const jpegUri = `data:image/jpeg;base64,${fakeValidJpeg.toString("base64")}`;
+assert.equal(
+  sanitizeEmailAvatarDataUri(jpegUri),
+  jpegUri,
+  "valid JPEG SOI+EOI data URI should pass",
+);
+
+// Passkey formatter must preserve >4 words and keep mid-string edit caret stable
+assert.equal(
+  formatPasskeyInput("bobcat crisp preview outline extra"),
+  "bobcat-crisp-preview-outline-extra",
+  "extra words must not be silently truncated",
+);
+assert.deepEqual(
+  formatPasskeyInputWithCaret("bobcxat-crisp-preview-outline", 5),
+  { value: "bobcxat-crisp-preview-outline", caret: 5 },
+  "mid-word edit must preserve caret offset",
+);
+assert.deepEqual(
+  formatPasskeyInputWithCaret("bobcat  crisp", 7),
+  { value: "bobcat-crisp", caret: 7 },
+  "typing space between words must land caret right after the dash",
+);
+
+// Legacy exp-less tokens must NOT be misclassified as lifetime
+const makeUnsignedJwt = (claims) =>
+  `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+
+assert.deepEqual(
+  readContributorTerm(
+    makeUnsignedJwt({ tier: "contributor", iat: 1700000000 }),
+  ),
+  { expiry: null, isLifetime: false },
+  "legacy exp-less token without lifetime/voucher must not be marked lifetime",
+);
+assert.deepEqual(
+  readContributorTerm(
+    makeUnsignedJwt({ tier: "contributor", lifetime: true, source: "voucher" }),
+  ),
+  { expiry: null, isLifetime: true },
+  "voucher/lifetime token must be recognized as lifetime",
+);
+const annualTerm = readContributorTerm(
+  makeUnsignedJwt({ tier: "contributor", exp: 1800000000 }),
+);
+assert.equal(annualTerm.isLifetime, false);
+assert.equal(annualTerm.expiry?.getTime(), 1800000000 * 1000);
+
 console.log(
-  "✓ contributor codes, 4-word passkeys, self-healing storage, pairing parser, and prompt tests passed",
+  "✓ contributor codes, 4-word passkeys, self-healing storage, pairing parser, audit regressions, and prompt tests passed",
 );

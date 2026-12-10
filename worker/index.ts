@@ -567,15 +567,85 @@ export class ListRoom {
  */
 const ROOM_ID_PATTERN = /^(zl_sync_[0-9a-f-]{16,64}|zl_p?[0-9a-f-]{16,48})$/;
 
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    const { protocol, hostname } = parsed;
+    if (protocol === "https:") {
+      if (
+        hostname === "ziplist.app" ||
+        hostname === "www.ziplist.app" ||
+        hostname.endsWith(".ziplist.app") ||
+        /^(?:[a-z0-9-]+--)?ziplist[a-z0-9-]*\.netlify\.app$/i.test(hostname)
+      ) {
+        return true;
+      }
+    }
+    if (protocol === "http:" || protocol === "https:") {
+      if (
+        hostname === "localhost" ||
+        hostname === "127.0.0.1" ||
+        hostname === "0.0.0.0" ||
+        hostname.endsWith(".local") ||
+        hostname.startsWith("192.168.") ||
+        hostname.startsWith("10.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function withCorsHeaders(request: Request, response: Response): Response {
+  // Never reconstruct a WebSocket 101 upgrade response — doing so strips
+  // the Cloudflare `webSocket` property required to finish the handshake.
+  if (
+    response.status === 101 ||
+    (response as Response & { webSocket?: WebSocket }).webSocket
+  ) {
+    return response;
+  }
+
+  const origin = request.headers.get("Origin") || "";
+  if (!isAllowedCorsOrigin(origin)) {
+    return response;
+  }
+
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  headers.set("Access-Control-Max-Age", "86400");
+  headers.append("Vary", "Origin");
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === "OPTIONS") {
+      return withCorsHeaders(request, new Response(null, { status: 204 }));
+    }
+
     const url = new URL(request.url);
 
     // The exact path shape PartyKit served, kept on purpose so nothing on the
     // client had to learn a new one: /parties/<party>/<roomId>
     const match = url.pathname.match(/^\/parties\/[^/]+\/([^/]+)\/?$/);
     if (!match) {
-      return new Response("Not found", { status: 404 });
+      return withCorsHeaders(
+        request,
+        new Response("Not found", { status: 404 }),
+      );
     }
 
     const roomId = decodeURIComponent(match[1]);
@@ -584,7 +654,10 @@ export default {
     // Durable Object. Unvalidated, any string minted one, so anyone could spin
     // up DOs on this account for the price of an HTTP request.
     if (!ROOM_ID_PATTERN.test(roomId)) {
-      return new Response("Not found", { status: 404 });
+      return withCorsHeaders(
+        request,
+        new Response("Not found", { status: 404 }),
+      );
     }
 
     // Room ids derive from a four-word phrase worth ~28 bits (syncPhrase.js),
@@ -601,14 +674,18 @@ export default {
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
       const { success } = await env.ROOM_PROBE_LIMIT.limit({ key: ip });
       if (!success) {
-        return new Response("Too many room lookups. Slow down.", {
-          status: 429,
-          headers: { "Retry-After": "60" },
-        });
+        return withCorsHeaders(
+          request,
+          new Response("Too many room lookups. Slow down.", {
+            status: 429,
+            headers: { "Retry-After": "60" },
+          }),
+        );
       }
     }
 
     const id = env.LIST_ROOM.idFromName(roomId);
-    return env.LIST_ROOM.get(id).fetch(request);
+    const response = await env.LIST_ROOM.get(id).fetch(request);
+    return withCorsHeaders(request, response);
   },
 };

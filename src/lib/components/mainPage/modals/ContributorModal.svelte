@@ -4,6 +4,7 @@
   import {
     getContributorTokenSnapshot,
     isContributor,
+    readContributorTerm,
     setContributorStatus,
   } from "$lib";
   import {
@@ -29,7 +30,7 @@
   import { extractPairingInput } from "$lib/services/realtime/qrHandshakeService.js";
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
   import {
-    formatPasskeyInput,
+    applyPasskeyInputEvent,
     toEmailAvatarDataUri,
   } from "$lib/services/realtime/passkeyInput.js";
   import { modalService } from "$lib/services/modals";
@@ -70,36 +71,6 @@
 
   let passportExpiry = null;
   let passportIsLifetime = false;
-
-  // The token already carries the term. Showing it costs nothing and turns
-  // "a year" from a claim on a sales page into a date on this device, while
-  // Maestro/voucher keys unlock forever.
-  function readPassportTerm() {
-    if (!browser) return { expiry: null, isLifetime: false };
-    try {
-      const token = getContributorTokenSnapshot();
-      const payload = token?.split(".")[1];
-      if (!payload) return { expiry: null, isLifetime: false };
-      const json = JSON.parse(
-        atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
-      );
-      const isLifetime = Boolean(
-        json?.lifetime === true ||
-        json?.source === "voucher" ||
-        json?.exp === undefined ||
-        json?.exp === null,
-      );
-      if (isLifetime) {
-        return { expiry: null, isLifetime: true };
-      }
-      return {
-        expiry: json?.exp ? new Date(json.exp * 1000) : null,
-        isLifetime: false,
-      };
-    } catch {
-      return { expiry: null, isLifetime: false };
-    }
-  }
 
   const MONTH_NAMES = [
     "January",
@@ -144,7 +115,7 @@
 
   function refreshStoredPassport() {
     if (!browser) return;
-    const term = readPassportTerm();
+    const term = readContributorTerm();
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
     const storedCode = readStoredSupporterCode();
@@ -197,11 +168,11 @@
   }
 
   function handleCodeInput(event) {
-    code = formatPasskeyInput(event.currentTarget.value);
+    code = applyPasskeyInputEvent(event);
   }
 
   function handleWordsInput(event) {
-    wordsInput = formatPasskeyInput(event.currentTarget.value);
+    wordsInput = applyPasskeyInputEvent(event);
   }
 
   function handleClose() {
@@ -279,7 +250,7 @@
     setContributorStatus(true, payload.token || null);
     deviceSyncStore.pairWithPhrase(candidateSyncPhrase || "");
     passportCode = personalCode;
-    const term = readPassportTerm();
+    const term = readContributorTerm();
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
     vaultHash = await getVaultHash(personalCode);
