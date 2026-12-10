@@ -39,10 +39,7 @@
     contributorCode;
   $: unlockUrl =
     contributorPhrase || contributorCode
-      ? buildDeviceSyncUrl(
-          contributorPhrase || contributorCode,
-          $deviceSyncStore.privatePhrase,
-        )
+      ? buildDeviceSyncUrl(contributorPhrase || contributorCode)
       : "";
 
   function claimStorageKey(id) {

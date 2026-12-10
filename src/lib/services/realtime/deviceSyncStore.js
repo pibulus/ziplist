@@ -15,7 +15,6 @@ import { writable, get } from "svelte/store";
 import { browser } from "$app/environment";
 import PartySocket from "partysocket";
 import { getPartyKitHost } from "./partyService.js";
-import { normalizeSyncPhrase, isValidSyncPhrase } from "./syncPhrase.js";
 import { deriveSyncRoom } from "./syncCrypto.js";
 import { STORAGE_KEYS } from "$lib/constants";
 import { listsStore, getMaxListCount } from "../lists/listsStore.js";
@@ -39,21 +38,22 @@ function toast(message, type = "success") {
   );
 }
 
-function readPrivatePhrase() {
-  if (!browser) return "";
+function clearLegacyPrivatePhrase() {
+  if (!browser) return;
   try {
-    return normalizeSyncPhrase(
-      window.localStorage.getItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE) || "",
-    );
+    if (window.localStorage.getItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE)) {
+      window.localStorage.removeItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE);
+    }
   } catch {
-    return "";
+    // Storage blocked
   }
 }
 
 function createDeviceSyncStore() {
+  clearLegacyPrivatePhrase();
   const { subscribe, update } = writable({
     code: "",
-    privatePhrase: readPrivatePhrase(),
+    privatePhrase: "",
     vaultHash: "",
     status: "off", // "off" | "connecting" | "connected" | "disconnected" | "unavailable" | "mismatch" | "error"
     error: null,
@@ -83,17 +83,15 @@ function createDeviceSyncStore() {
   let catchUpTimer = null;
 
   function refreshStoreState() {
+    clearLegacyPrivatePhrase();
     const code = readStoredSupporterCode();
-    const privatePhrase = readPrivatePhrase();
     const enabled = Boolean(code && get(isContributor));
-    const shareUrl = code
-      ? buildDeviceSyncUrl({ code, phrase: privatePhrase })
-      : "";
+    const shareUrl = code ? buildDeviceSyncUrl({ code }) : "";
 
     update((s) => ({
       ...s,
       code,
-      privatePhrase,
+      privatePhrase: "",
       enabled,
       shareUrl,
     }));
@@ -106,7 +104,7 @@ function createDeviceSyncStore() {
         .catch(() => {});
     }
 
-    return { code, privatePhrase, enabled, shareUrl };
+    return { code, privatePhrase: "", enabled, shareUrl };
   }
 
   function closeSocket() {
@@ -176,8 +174,10 @@ function createDeviceSyncStore() {
       return;
     }
 
-    const phrase = get({ subscribe }).privatePhrase;
-    const secret = phrase ? `${code}:${phrase}` : code;
+    // The 4-word passkey is the sole room & encryption secret so every device
+    // holding the same Passport always lands in the exact same sync room.
+    clearLegacyPrivatePhrase();
+    const secret = code;
     if (
       secret === roomSecret &&
       (isDeriving ||
@@ -228,7 +228,7 @@ function createDeviceSyncStore() {
     update((s) => ({
       ...s,
       roomId: room.roomId,
-      shareUrl: buildDeviceSyncUrl({ code, phrase }),
+      shareUrl: buildDeviceSyncUrl({ code }),
     }));
 
     try {
@@ -473,32 +473,13 @@ function createDeviceSyncStore() {
     });
   }
 
-  function writePrivatePhrase(value) {
-    const phrase = normalizeSyncPhrase(value);
-    if (phrase && !isValidSyncPhrase(phrase)) return null;
-    if (browser) {
-      try {
-        if (phrase) {
-          window.localStorage.setItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE, phrase);
-        } else {
-          window.localStorage.removeItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE);
-        }
-      } catch {
-        // Storage blocked
-      }
-    }
+  function setPrivatePhrase() {
+    clearLegacyPrivatePhrase();
     update((s) => ({
       ...s,
-      privatePhrase: phrase,
-      shareUrl: s.code ? buildDeviceSyncUrl({ code: s.code, phrase }) : "",
+      privatePhrase: "",
+      shareUrl: s.code ? buildDeviceSyncUrl({ code: s.code }) : "",
     }));
-    return phrase;
-  }
-
-  function setPrivatePhrase(value) {
-    const phrase = writePrivatePhrase(value);
-    if (phrase === null) return false;
-    if (get(isContributor)) void connect();
     return true;
   }
 
@@ -506,7 +487,7 @@ function createDeviceSyncStore() {
     return extractPairingInput(text);
   }
 
-  async function applyPairing({ code, phrase }) {
+  async function applyPairing({ code }) {
     if (!code) return false;
     try {
       const res = await fetch("/api/contributor/redeem", {
@@ -525,9 +506,7 @@ function createDeviceSyncStore() {
       }
       const canonicalCode = payload.phrase || payload.code || code;
       const token = payload.token || null;
-      // Align private phrase before connecting so a stale SYNC_PRIVATE_PHRASE
-      // from an older build never strands this device in a separate empty room.
-      writePrivatePhrase(phrase || "");
+      clearLegacyPrivatePhrase();
       saveStoredSupporterCode(canonicalCode);
       setContributorStatus(true, token);
       refreshStoreState();

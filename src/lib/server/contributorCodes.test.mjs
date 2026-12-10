@@ -726,6 +726,21 @@ const issuedToken = issueContributorToken({
   tier: "contributor",
   stamps: ["ziplist"],
 });
+const legacyPhraseStorage = makeMockStorage({
+  "ziplist-supporter-passport-code": samplePhrase,
+  "ziplist-contributor-token": issuedToken,
+  "ziplist-contributor": "true",
+  "ziplist-sync-private-phrase": "stale-legacy-room-phrase",
+});
+assert.equal(healPoisonedPassportStorage(legacyPhraseStorage), true);
+assert.equal(
+  legacyPhraseStorage.getItem("ziplist-sync-private-phrase"),
+  null,
+  "legacy private sync phrase must be evicted so all devices meet in the 4-word passkey room",
+);
+assert.equal(readStoredSupporterCode(legacyPhraseStorage), samplePhrase);
+assert.equal(legacyPhraseStorage.getItem("ziplist-contributor"), "true");
+
 const healthyStorage = makeMockStorage({
   "ziplist-supporter-passport-code": samplePhrase,
   "ziplist-contributor-token": issuedToken,

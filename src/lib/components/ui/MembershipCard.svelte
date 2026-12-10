@@ -35,7 +35,6 @@
     renderQrDataUrl,
   } from "$lib/services/realtime/qrHandshakeService.js";
   import { readStoredSupporterCode } from "$lib/services/vaultHashStorage.js";
-  import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
   import Confetti from "$lib/components/ui/Confetti.svelte";
   import { soundService } from "$lib/services/infrastructure/soundService.js";
   import { hapticService } from "$lib/services/infrastructure/hapticService.js";
@@ -44,8 +43,6 @@
   export let vaultHash = "";
   export let passportCode = "";
   export let passportPhrase = "";
-  // Optional: override private sync phrase; falls back to deviceSyncStore.privatePhrase
-  export let privatePhrase = "";
   // Optional: force a named skin (e.g. 'hacker') for preview/dev.
   export let skinName = "";
   export let isPreview = false;
@@ -108,11 +105,10 @@
     (!isPreview && customAvatarUri) ||
     buildPassportAvatar(vaultHash || "ziplist", activeSkin.avatarStyle);
 
-  // The 4-word passkey is the root credential; preview/fallback cards encode the public app URL.
-  $: resolvedPhrase = privatePhrase || $deviceSyncStore.privatePhrase || "";
+  // The 4-word passkey is the sole root credential; preview/fallback cards encode the public app URL.
   $: passportSyncUrl =
     !isPreview && hasVaultHash && (effectivePhrase || identity.phrase)
-      ? buildDeviceSyncUrl(effectivePhrase || identity.phrase, resolvedPhrase)
+      ? buildDeviceSyncUrl(effectivePhrase || identity.phrase)
       : "";
   $: qrTargetUrl = passportSyncUrl || "https://ziplist.app";
 

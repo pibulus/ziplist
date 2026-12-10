@@ -114,6 +114,15 @@ export function healPoisonedPassportStorage(storage) {
       healed = true;
     }
 
+    const rawLegacyPhrase =
+      targetStorage.getItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE) || "";
+    if (rawLegacyPhrase) {
+      // Legacy pre-passkey private phrase split devices with the same 4-word
+      // passkey into separate rooms with no UI to see or clear it.
+      targetStorage.removeItem(STORAGE_KEYS.SYNC_PRIVATE_PHRASE);
+      healed = true;
+    }
+
     const validCode = readStoredSupporterCode(targetStorage);
     const remainingToken =
       targetStorage.getItem(STORAGE_KEYS.CONTRIBUTOR_TOKEN) || "";

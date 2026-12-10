@@ -532,13 +532,7 @@
               {passportCode}
               passportPhrase={parsedPhrase}
             />
-            {#if passportIsLifetime}
-              <p
-                class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
-              >
-                Lifetime Passport
-              </p>
-            {:else if passportExpiryLabel}
+            {#if !passportIsLifetime && passportExpiryLabel}
               <p
                 class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
               >
@@ -550,7 +544,7 @@
           </div>
         {/if}
 
-        <SyncPresence aloneLabel="Ready to link another device" />
+        <SyncPresence />
 
         <div class="space-y-2.5 pt-1 text-center">
           {#if hasPasskey}
