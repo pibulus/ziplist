@@ -16,6 +16,7 @@
     getVaultHash,
     saveStoredSupporterCode,
   } from "$lib/services/vaultHashStorage.js";
+  import { formatPassportTermLabel } from "$lib/utils/passportUi.js";
 
   let status = "checking";
   let message = "Confirming Passport unlock...";
@@ -103,25 +104,10 @@
       contributorPhrase = payload.phrase || "";
       setContributorStatus(true, payload.token || null);
       const term = readContributorTerm(payload.token || undefined);
-      const SHORT_MONTHS = [
-        "JAN",
-        "FEB",
-        "MAR",
-        "APR",
-        "MAY",
-        "JUN",
-        "JUL",
-        "AUG",
-        "SEP",
-        "OCT",
-        "NOV",
-        "DEC",
-      ];
-      mintedTermLabel = term.isLifetime
-        ? "FOREVER"
-        : term.expiry
-          ? `GOOD TIL ${SHORT_MONTHS[term.expiry.getUTCMonth()]} ${term.expiry.getUTCFullYear()}`
-          : "";
+      mintedTermLabel = formatPassportTermLabel({
+        isLifetime: term.isLifetime,
+        expiry: term.expiry,
+      });
       passportStamps = readContributorStamps(payload.token || undefined);
       sessionStorage.removeItem(claimStorageKey(checkoutId));
       showConfetti = true;

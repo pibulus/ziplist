@@ -27,23 +27,13 @@
   } from "$lib/services/realtime/passkeyInput.js";
   import { soundService } from "$lib/services/infrastructure/soundService.js";
   import { hapticService } from "$lib/services/infrastructure/hapticService.js";
+  import {
+    formatPassportSyncStatus,
+    formatPassportTermLabel,
+  } from "$lib/utils/passportUi.js";
 
   const MAX_PASSPORT_CODE_LENGTH = 160;
   const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
-  const SHORT_MONTHS = [
-    "JAN",
-    "FEB",
-    "MAR",
-    "APR",
-    "MAY",
-    "JUN",
-    "JUL",
-    "AUG",
-    "SEP",
-    "OCT",
-    "NOV",
-    "DEC",
-  ];
 
   let status = "checking"; // "checking" | "manual" | "importing" | "ready"
   let passportCode = "";
@@ -74,25 +64,19 @@
   $: passportDaysLeft = passportExpiry
     ? Math.ceil((passportExpiry.getTime() - Date.now()) / 86400000)
     : null;
-  $: mintedTermLabel = passportIsLifetime
-    ? "FOREVER"
-    : passportExpiry
-      ? `${passportDaysLeft > 0 ? "GOOD TIL" : "LAPSED"} ${SHORT_MONTHS[passportExpiry.getUTCMonth()]} ${passportExpiry.getUTCFullYear()}`
-      : "";
+  $: mintedTermLabel = formatPassportTermLabel({
+    isLifetime: passportIsLifetime,
+    expiry: passportExpiry,
+    daysLeft: passportDaysLeft,
+  });
   $: syncPeers = Math.max(0, $deviceSyncStore.peers || 0);
   $: hasSyncFault = ["mismatch", "error", "unavailable"].includes(
     $deviceSyncStore.status,
   );
-  $: mintedStatusLabel =
-    $deviceSyncStore.status === "mismatch"
-      ? "RE-LINK NEEDED"
-      : ["error", "unavailable"].includes($deviceSyncStore.status)
-        ? "SYNC RESTING"
-        : ["connecting", "disconnected"].includes($deviceSyncStore.status)
-          ? "LINKING…"
-          : $deviceSyncStore.status === "connected" && syncPeers > 1
-            ? `LINKED · ${syncPeers} DEVICES`
-            : "THIS DEVICE";
+  $: mintedStatusLabel = formatPassportSyncStatus({
+    status: $deviceSyncStore.status,
+    peers: syncPeers,
+  });
 
   $: parsedPhrase = parseFourWordPasskey(passportCode)?.phrase || "";
   $: hasPasskey = Boolean(parsedPhrase);
@@ -335,7 +319,7 @@
         url: "https://ziplist.app/passport",
         image: "https://ziplist.app/og-card.png",
         description:
-          "Zero-account end-to-end encrypted checklist sync across phone and computer using a 4-word passkey and holographic QR stamp (PBKDF2 + HKDF + AES-GCM-256).",
+          "Zero-account end-to-end encrypted checklist sync across phone and computer using a 4-word passkey and pairing QR on the back of your holographic Passport (PBKDF2 + HKDF + AES-GCM-256).",
         applicationCategory: "UtilitiesApplication",
         operatingSystem: "Web, iOS, Android, macOS, Windows, Linux",
         inLanguage: "en",
@@ -378,7 +362,7 @@
   <title>ZipList Passport — 4-Word E2EE Device Sync | ZipList</title>
   <meta
     name="description"
-    content="Link phone and computer checklists without an account. ZipList Passport uses a 4-word passkey and holographic QR stamp for end-to-end encrypted sync."
+    content="Link phone and computer checklists without an account. ZipList Passport uses a 4-word passkey and pairing QR on the back for end-to-end encrypted sync."
   />
   <link rel="canonical" href="https://ziplist.app/passport" />
   <meta property="og:type" content="website" />
@@ -389,7 +373,7 @@
   />
   <meta
     property="og:description"
-    content="Link phone and computer checklists without an account using a 4-word passkey or holographic QR stamp."
+    content="Link phone and computer checklists without an account using a 4-word passkey or pairing QR on the back."
   />
   <meta property="og:url" content="https://ziplist.app/passport" />
   <meta property="og:image" content="https://ziplist.app/og-card.png" />
@@ -651,7 +635,7 @@
         <div class="mt-4 border-t border-[#1e1714]/10 pt-3 text-center">
           <p class="text-xs font-bold leading-relaxed text-[#525252]">
             Open <strong>Passport</strong> in the footer on the other device to read
-            the 4-word passkey or scan its QR stamp.
+            the 4-word passkey or flip the card and scan its pairing QR.
           </p>
         </div>
       </div>

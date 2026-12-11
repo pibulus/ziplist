@@ -1,6 +1,7 @@
 /**
- * Membership identity generation.
- * Deterministically turns a SoftStack vault hash into a passport identity.
+ * SoftStack Passport v2 — Phrase-First identity engine.
+ * Deterministically derives a member's moniker, palette seed, and cardSeed
+ * purely from the 4-word passkey (decoupled from each app's vault hash).
  */
 
 const FALLBACK_HASH =
@@ -4499,9 +4500,8 @@ export function phraseFromHash(hexHash) {
 }
 
 /**
- * Computes the pre-Phase-2 23.3-bit phrase from a code's vaultHash so
- * existing holders migrating to Passphrase-Root keep their legacySecret
- * during the one-release migration window.
+ * @deprecated Pre-v2 Wave B migration helper only (banned in v2 wrappers by check.mjs).
+ * Computes the legacy 23.3-bit phrase from a code's vaultHash.
  */
 export function deriveLegacyPhrase(hexHash) {
   const { hash } = normalizeHash(hexHash);
@@ -4513,8 +4513,8 @@ export function deriveLegacyPhrase(hexHash) {
 }
 
 /**
- * Masks the 4-word passphrase on the resting card face so screenshots never
- * leak a bearer credential.
+ * @deprecated Pre-v2 masked-dots helper (banned in v2 wrappers by check.mjs).
+ * Passport v2 displays the 4-word passkey plainly on the front face.
  */
 export function maskPassphrase(phrase) {
   const normalized = normalizePassphrase(phrase);

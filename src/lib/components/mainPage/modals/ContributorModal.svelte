@@ -34,6 +34,10 @@
     applyPasskeyInputEvent,
     toEmailAvatarDataUri,
   } from "$lib/services/realtime/passkeyInput.js";
+  import {
+    formatPassportSyncStatus,
+    formatPassportTermLabel,
+  } from "$lib/utils/passportUi.js";
   import { modalService } from "$lib/services/modals";
 
   export let closeModal = () => {};
@@ -72,43 +76,22 @@
   let passportIsLifetime = false;
   let passportStamps = [];
 
-  const SHORT_MONTHS = [
-    "JAN",
-    "FEB",
-    "MAR",
-    "APR",
-    "MAY",
-    "JUN",
-    "JUL",
-    "AUG",
-    "SEP",
-    "OCT",
-    "NOV",
-    "DEC",
-  ];
-
   $: passportDaysLeft = passportExpiry
     ? Math.ceil((passportExpiry.getTime() - Date.now()) / 86400000)
     : null;
-  $: mintedTermLabel = passportIsLifetime
-    ? "FOREVER"
-    : passportExpiry
-      ? `${passportDaysLeft > 0 ? "GOOD TIL" : "LAPSED"} ${SHORT_MONTHS[passportExpiry.getUTCMonth()]} ${passportExpiry.getUTCFullYear()}`
-      : "";
+  $: mintedTermLabel = formatPassportTermLabel({
+    isLifetime: passportIsLifetime,
+    expiry: passportExpiry,
+    daysLeft: passportDaysLeft,
+  });
   $: syncPeers = Math.max(0, $deviceSyncStore.peers || 0);
   $: hasSyncFault = ["mismatch", "error", "unavailable"].includes(
     $deviceSyncStore.status,
   );
-  $: mintedStatusLabel =
-    $deviceSyncStore.status === "mismatch"
-      ? "RE-LINK NEEDED"
-      : ["error", "unavailable"].includes($deviceSyncStore.status)
-        ? "SYNC RESTING"
-        : ["connecting", "disconnected"].includes($deviceSyncStore.status)
-          ? "LINKING…"
-          : $deviceSyncStore.status === "connected" && syncPeers > 1
-            ? `LINKED · ${syncPeers} DEVICES`
-            : "THIS DEVICE";
+  $: mintedStatusLabel = formatPassportSyncStatus({
+    status: $deviceSyncStore.status,
+    peers: syncPeers,
+  });
 
   $: if (browser && $isContributor && !passportCode) {
     passportCode = readStoredSupporterCode() || "";

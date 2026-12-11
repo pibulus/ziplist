@@ -82,6 +82,16 @@ export function vaultHashForCode(code) {
   return crypto.createHash("sha256").update(idInput(normalized)).digest("hex");
 }
 
+export function safeCodeHash(code) {
+  const raw = String(code ?? "").trim();
+  if (!raw) return "";
+  if (normalizeCode(raw)) return vaultHashForCode(raw);
+  return crypto
+    .createHash("sha256")
+    .update(`softstack-passport-id:${raw.toUpperCase()}`)
+    .digest("hex");
+}
+
 export function generatePasskeyPhrase(seed, secret = getContributorSecret()) {
   const cleanSeed = seed?.toString().trim() || "";
   if (!cleanSeed) {

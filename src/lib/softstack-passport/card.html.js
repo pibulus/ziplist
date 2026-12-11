@@ -268,5 +268,3 @@ export function renderMembershipCard({
 	</div>
 </div>`;
 }
-
-export const renderCardHtml = renderMembershipCard;

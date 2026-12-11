@@ -11,19 +11,17 @@
 // sweep. Everything a buyer needs (face, name, passkey, QR) is identical to
 // what they see in the app, because it comes from the same pure functions.
 
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   cardSeedFor,
   generateMemberIdentity,
-  normalizeCode,
   parseFourWordPasskey,
 } from "$lib/softstack-passport/index.js";
 import { selectSkin } from "$lib/softstack-passport/skins.js";
 import { buildPassportAvatar } from "$lib/softstack-passport/avatar.js";
-import { vaultHashForCode } from "$lib/server/contributor/licenseCrypto.js";
+import { safeCodeHash } from "$lib/server/contributor/licenseCrypto.js";
 import { JETBRAINS_MONO_BASE64, POPPINS_BOLD_BASE64 } from "./fontData.js";
 
 // `@resvg/resvg-js` v2.6.x only reads font paths via `fontFiles` (it silently
@@ -369,7 +367,7 @@ export function buildPassportCardSvg({
 	<text x="${PAD}" y="${idY - 52}" font-family="Poppins" font-weight="700" font-size="26" letter-spacing="3" fill="${escapeXml(ink)}" fill-opacity="0.68">4-WORD PASSKEY</text>
 	<text x="${PAD}" y="${idY - 4}" font-family="JetBrains Mono" font-weight="700" font-size="${passkeySize}" letter-spacing="1" fill="${escapeXml(ink)}">${escapeXml(passkey)}</text>
 
-	<!-- QR stamp -->
+	<!-- Pairing QR -->
 	<circle cx="${qrX + QR_SIZE / 2}" cy="${qrY + QR_SIZE / 2}" r="${QR_SIZE}" fill="url(#qrGlow)" />
 	<g transform="rotate(-2 ${qrX + QR_SIZE / 2} ${qrY + QR_SIZE / 2})">
 		<rect x="${qrX}" y="${qrY}" width="${QR_SIZE}" height="${QR_SIZE}" rx="38" ry="38" fill="#ffffff" fill-opacity="0.9" stroke="#ffffff" stroke-opacity="0.72" stroke-width="5" />
@@ -387,16 +385,6 @@ export function buildPassportCardSvg({
  * Returns null when the inputs can't produce an identity — callers fall back
  * to the plain HTML card rather than sending a half-drawn passport.
  */
-function safeCodeHash(code) {
-  const raw = String(code ?? "").trim();
-  if (!raw) return "";
-  if (normalizeCode(raw)) return vaultHashForCode(raw);
-  return crypto
-    .createHash("sha256")
-    .update(`softstack-passport-id:${raw.toUpperCase()}`)
-    .digest("hex");
-}
-
 export async function renderPassportCardPng({
   code,
   phrase,

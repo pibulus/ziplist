@@ -2,15 +2,13 @@
 // contributorEmail — zero-storage Passport note with 4-word passkey & QR
 // ═══════════════════════════════════════════════════════════════════════════
 
-import crypto from "node:crypto";
 import { env } from "$env/dynamic/private";
 import {
   cardSeedFor,
   generateMemberIdentity,
-  normalizeCode,
   parseFourWordPasskey,
 } from "$lib/softstack-passport/index.js";
-import { vaultHashForCode } from "$lib/server/contributor/licenseCrypto.js";
+import { safeCodeHash } from "$lib/server/contributor/licenseCrypto.js";
 import { ZIPLIST_EMAIL_PNG_BASE64 } from "./ziplistEmailImage.js";
 import { renderPassportCardPng } from "./passportCard.js";
 
@@ -72,16 +70,6 @@ function escapeHtml(value) {
 export function buildUnlockLink(appOrigin, phraseOrCode) {
   const origin = (appOrigin || "https://ziplist.app").replace(/\/+$/, "");
   return `${origin}/#unlock=${encodeURIComponent(phraseOrCode)}`;
-}
-
-function safeCodeHash(code) {
-  const raw = String(code ?? "").trim();
-  if (!raw) return "";
-  if (normalizeCode(raw)) return vaultHashForCode(raw);
-  return crypto
-    .createHash("sha256")
-    .update(`softstack-passport-id:${raw.toUpperCase()}`)
-    .digest("hex");
 }
 
 export function derivePassportIdentityFromCode(code, phrase = "") {
