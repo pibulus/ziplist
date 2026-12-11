@@ -8,6 +8,7 @@ import {
   createLiveRoomMetadata,
   generateLiveRoomId,
   LIVE_ROOM_TIERS,
+  LIVE_ROOM_TTL_MS,
   sanitizeLiveListData,
   sanitizeLivePassword,
 } from "$lib/services/realtime/liveListProtocol.js";
@@ -96,6 +97,7 @@ export async function POST(event) {
       listData,
       password = null,
       roomId: requestedRoomId = null,
+      lifespan = null,
     } = await event.request.json();
     const sanitizedListData = sanitizeLiveListData(listData);
 
@@ -114,8 +116,20 @@ export async function POST(event) {
         : generateLiveRoomId();
     const protocol = getPartyKitProtocol(host);
     const sanitizedPassword = sanitizeLivePassword(password);
+    const tier = tokenPayload ? LIVE_ROOM_TIERS.SUPPORTER : LIVE_ROOM_TIERS.FREE;
+    const maxTtlMs = LIVE_ROOM_TTL_MS[tier];
+    const requestedTtlMs =
+      lifespan === "24h"
+        ? 24 * 60 * 60 * 1000
+        : lifespan === "7d"
+          ? 7 * 24 * 60 * 60 * 1000
+          : lifespan === "year"
+            ? LIVE_ROOM_TTL_MS[LIVE_ROOM_TIERS.SUPPORTER]
+            : maxTtlMs;
+    const effectiveTtlMs = Math.min(requestedTtlMs, maxTtlMs);
     const roomMetadata = createLiveRoomMetadata({
-      tier: tokenPayload ? LIVE_ROOM_TIERS.SUPPORTER : LIVE_ROOM_TIERS.FREE,
+      tier,
+      expiresAt: new Date(Date.now() + effectiveTtlMs).toISOString(),
     });
     const query = sanitizedPassword
       ? `?pwd=${encodeURIComponent(sanitizedPassword)}`

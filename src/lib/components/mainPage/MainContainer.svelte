@@ -29,7 +29,6 @@
   import { listsStore } from "$lib/services/lists/listsStore";
   import { soundService } from "$lib/services/infrastructure/soundService";
   import SwipeableLists from "../list/SwipeableLists.svelte";
-  import SavedSharedLists from "../list/SavedSharedLists.svelte";
   import PermissionError from "./audio-transcript/PermissionError.svelte";
   import RecordButtonWithTimer from "./audio-transcript/RecordButtonWithTimer.svelte";
   import { fade } from "svelte/transition";
@@ -46,17 +45,16 @@
   let ContributorModal;
   let loadingContributorModal = false;
 
-  // Lazy load QR share modal
-  let QrShareModal;
-  let loadingQrModal = false;
-  let qrModalProps = {
-    shareUrl: "",
-    title: "Scan QR Code",
-    subtitle: "Scan with any phone camera to join",
-    syncPhrase: "",
-    isLive: false,
-    onStartLive: null,
-  };
+  // Lazy load Share / Live Room modal
+  let ShareLiveModal;
+  let loadingShareModal = false;
+  let shareModalProps = {};
+
+  // Lazy load Paste list modal
+  let PasteListModal;
+  let pasteModalInstance = null;
+  let loadingPasteModal = false;
+  let pasteModalProps = {};
 
   let speechModelPreloaded = false;
   let preloadCleanup = null;
@@ -156,48 +154,77 @@
     modalService.closeModal();
   }
 
-  async function openQrModal(event) {
-    const detail = event?.detail || {};
-    qrModalProps = {
-      shareUrl: detail.shareUrl || "",
-      title: detail.title || "Scan QR Code",
-      subtitle: detail.subtitle || "Scan with any phone camera to join",
-      syncPhrase: detail.syncPhrase || "",
-      isLive: Boolean(detail.isLive),
-      onStartLive:
-        typeof detail.onStartLive === "function" ? detail.onStartLive : null,
-    };
+  async function openShareModal(event) {
+    shareModalProps = { ...(event?.detail || {}) };
 
     if (
       modalService.isModalOpen() &&
-      modalService.activeModal?.id !== "qr_modal"
+      modalService.activeModal?.id !== "share_live_modal"
     ) {
       modalService.closeModal();
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
-    if (loadingQrModal) return;
+    if (loadingShareModal) return;
 
-    if (!QrShareModal) {
-      loadingQrModal = true;
+    if (!ShareLiveModal) {
+      loadingShareModal = true;
       try {
-        const module = await import("./modals/QrShareModal.svelte");
-        QrShareModal = module.default;
+        const module = await import("./modals/ShareLiveModal.svelte");
+        ShareLiveModal = module.default;
       } catch (err) {
-        console.error("Error loading QrShareModal:", err);
-        loadingQrModal = false;
+        console.error("Error loading ShareLiveModal:", err);
+        loadingShareModal = false;
         return;
       } finally {
-        loadingQrModal = false;
+        loadingShareModal = false;
       }
     }
 
     await tick();
     soundService.open();
-    modalService.openModal("qr_modal");
+    modalService.openModal("share_live_modal");
   }
 
-  function closeQrModal() {
+  function closeShareModal() {
+    soundService.close();
+    modalService.closeModal();
+  }
+
+  async function openPasteModal(event) {
+    pasteModalProps = { ...(event?.detail || {}) };
+
+    if (
+      modalService.isModalOpen() &&
+      modalService.activeModal?.id !== "paste_list_modal"
+    ) {
+      modalService.closeModal();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    if (loadingPasteModal) return;
+
+    if (!PasteListModal) {
+      loadingPasteModal = true;
+      try {
+        const module = await import("./modals/PasteListModal.svelte");
+        PasteListModal = module.default;
+      } catch (err) {
+        console.error("Error loading PasteListModal:", err);
+        loadingPasteModal = false;
+        return;
+      } finally {
+        loadingPasteModal = false;
+      }
+    }
+
+    await tick();
+    soundService.open();
+    modalService.openModal("paste_list_modal");
+    pasteModalInstance?.focusTextarea?.();
+  }
+
+  function closePasteModal() {
     soundService.close();
     modalService.closeModal();
   }
@@ -331,7 +358,8 @@
         "ziplist-open-contributor",
         openContributorModal,
       );
-      window.removeEventListener("ziplist-open-qr", openQrModal);
+      window.removeEventListener("ziplist-open-share", openShareModal);
+      window.removeEventListener("ziplist-open-paste", openPasteModal);
     }
   });
 
@@ -417,7 +445,8 @@
     if (browser) {
       window.addEventListener("ziplist-storage-error", handleStorageError);
       window.addEventListener("ziplist-open-contributor", openContributorModal);
-      window.addEventListener("ziplist-open-qr", openQrModal);
+      window.addEventListener("ziplist-open-share", openShareModal);
+      window.addEventListener("ziplist-open-paste", openPasteModal);
       // Every text field clicks like a real keyboard (Cherry MX pack,
       // lazy-fetched on first keystroke, honors the sound toggle).
       unwireTypewriter = wireTypewriterGlobally();
@@ -539,7 +568,6 @@
 
   <!-- Swipeable lists container -->
   <div class="mt-0 w-full max-w-full sm:mt-2" id="lists-container">
-    <SavedSharedLists />
     <SwipeableLists />
   </div>
 
@@ -578,12 +606,22 @@
   />
 {/if}
 
-{#if QrShareModal}
+{#if ShareLiveModal}
   <svelte:component
-    this={QrShareModal}
-    closeModal={closeQrModal}
-    on:close={closeQrModal}
-    {...qrModalProps}
+    this={ShareLiveModal}
+    closeModal={closeShareModal}
+    on:close={closeShareModal}
+    {...shareModalProps}
+  />
+{/if}
+
+{#if PasteListModal}
+  <svelte:component
+    this={PasteListModal}
+    bind:this={pasteModalInstance}
+    closeModal={closePasteModal}
+    on:close={closePasteModal}
+    {...pasteModalProps}
   />
 {/if}
 

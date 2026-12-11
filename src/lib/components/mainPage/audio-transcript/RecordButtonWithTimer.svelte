@@ -6,12 +6,18 @@
     getRandomFromArray,
     COPY_MESSAGES,
   } from "$lib/constants";
-  import { activeListItems } from "$lib/services/lists/listsStore";
+  import {
+    activeList,
+    activeListItems,
+  } from "$lib/services/lists/listsStore";
   import {
     getWaveformSnapshot,
     uiActions,
     soundService,
     hapticService,
+    activeToast,
+    dismissToast,
+    registerCtaToastHost,
   } from "$lib/services/infrastructure";
   import { onMount, onDestroy, tick, createEventDispatcher } from "svelte";
 
@@ -34,6 +40,35 @@
   let pressAnimationTimeout = null;
   let animationFrameId = null;
   let hydrated = false;
+  let unregisterToastHost = null;
+
+  $: if (hydrated) {
+    if (!compact && !unregisterToastHost) {
+      unregisterToastHost = registerCtaToastHost();
+    } else if (compact && unregisterToastHost) {
+      unregisterToastHost();
+      unregisterToastHost = null;
+    }
+  }
+
+  $: activeAccentColor = $activeList?.primaryColor || "";
+  $: activePillToast =
+    !compact &&
+    !recording &&
+    !transcribing &&
+    $activeToast &&
+    !$activeToast.overDialog
+      ? $activeToast
+      : null;
+
+  function handleToastAction(event) {
+    event.stopPropagation();
+    const action = activePillToast?.action;
+    if (action?.onClick) {
+      action.onClick();
+    }
+    dismissToast();
+  }
 
   // Compact 3-bar live voice meter sampled directly from the analyser buffer
   // inside this component's rAF loop (zero store fan-out or per-frame arrays).
@@ -144,6 +179,10 @@
   });
 
   onDestroy(() => {
+    if (unregisterToastHost) {
+      unregisterToastHost();
+      unregisterToastHost = null;
+    }
     if (animationFrameId) cancelAnimationFrame(animationFrameId);
     if (unsubscribeItems) unsubscribeItems();
     clearPressAnimationTimeout();
@@ -265,8 +304,8 @@
 
   $: idlePhrase = hasActiveList ? ZIPLIST_CTA_ADD : ZIPLIST_CTA_START;
   $: buttonLabel = recording ? `Done · ${liveTimerLabel}` : idlePhrase;
-  $: showClipboardSuccess = clipboardSuccess && !recording;
-  $: showAmbientPulse = !recording && !showClipboardSuccess;
+  $: showClipboardSuccess = clipboardSuccess && !recording && !activePillToast;
+  $: showAmbientPulse = !recording && !showClipboardSuccess && !activePillToast;
 
   $: recordButtonAriaLabel = recording
     ? `Finish recording and add to list. ${durationSummary}${isWarning ? `, ${secondsLeft} seconds left` : ""}`
@@ -294,6 +333,9 @@
     dispatch("preload");
     if (disabled || transcribing) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (activePillToast) {
+      dismissToast();
+    }
     soundService.press();
     hapticService.press();
     try {
@@ -383,15 +425,24 @@
       class:pulse-subtle={showAmbientPulse}
       class:pulse-calm={hasActiveList}
       class:notification-pulse={showClipboardSuccess}
+      class:toast-morphed={Boolean(activePillToast)}
+      class:toast-warning={activePillToast?.type === "warning"}
+      class:toast-error={activePillToast?.type === "error"}
       class:recording-active={recording}
       class:recording-warning={isWarning}
       class:recording-danger={isDanger}
       class:is-hydrated={hydrated}
+      style={activeAccentColor
+        ? `--cta-toast-accent: ${activeAccentColor}`
+        : ""}
       data-record-button
       on:click={() => {
         if (swallowNextClick) {
           swallowNextClick = false;
           return;
+        }
+        if (activePillToast) {
+          dismissToast();
         }
         dispatch("click");
       }}
@@ -453,6 +504,29 @@
             {durationSummary}
           {/if}
         </span>
+      {:else if activePillToast}
+        {#key activePillToast.id}
+          <span
+            class="button-content cta-toast-readout relative z-10 w-full"
+            title={activePillToast.message}
+          >
+            <span class="cta-toast-dot" aria-hidden="true"></span>
+            <span class="cta-toast-text">{activePillToast.message}</span>
+            {#if activePillToast.action}
+              <span
+                role="button"
+                tabindex="0"
+                class="cta-toast-action"
+                on:pointerdown|stopPropagation
+                on:click|stopPropagation={handleToastAction}
+                on:keydown|stopPropagation={(e) =>
+                  (e.key === "Enter" || e.key === " ") && handleToastAction(e)}
+              >
+                {activePillToast.action.label}
+              </span>
+            {/if}
+          </span>
+        {/key}
       {:else if showClipboardSuccess}
         <span class="button-content relative z-10 gap-1.5 font-extrabold">
           {copyMessage}
@@ -729,6 +803,121 @@
     background-color: #fbf1e4 !important;
     border-color: #1e1714 !important;
     box-shadow: 3px 3px 0px #1e1714;
+  }
+
+  /* Morphing hardware readout toast state — inherits active list / Vibe accent
+     mixed into warm paper so #1e1714 ink always clears WCAG AA/AAA contrast. */
+  .record-button.toast-morphed {
+    background-color: color-mix(
+      in srgb,
+      var(--cta-toast-accent, var(--zl-vibe-control-bg, #ffb000)) 36%,
+      #fffef7
+    );
+    border-color: #1e1714;
+    color: #1e1714;
+    box-shadow: 3px 3px 0px #1e1714;
+    transition:
+      transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 0.2s ease,
+      background-color 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .record-button.toast-morphed.toast-warning {
+    background-color: color-mix(in srgb, #ffb000 32%, #fffef7);
+  }
+
+  .record-button.toast-morphed.toast-error {
+    background-color: color-mix(in srgb, #ff8a7a 34%, #fffef7);
+  }
+
+  .record-button.toast-morphed:hover:not(:disabled) {
+    background-color: color-mix(
+      in srgb,
+      var(--cta-toast-accent, var(--zl-vibe-control-bg, #ffb000)) 46%,
+      #fffef7
+    );
+  }
+
+  .cta-toast-readout {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: 0.25rem;
+    animation: cta-toast-pop 0.26s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  .cta-toast-dot {
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+    border-radius: 9999px;
+    border: 1.5px solid #1e1714;
+    background: var(--cta-toast-accent, var(--zl-vibe-control-bg, #ffb000));
+  }
+
+  .record-button.toast-morphed.toast-warning .cta-toast-dot {
+    background: #ffb000;
+  }
+
+  .record-button.toast-morphed.toast-error .cta-toast-dot {
+    background: #ff8a7a;
+  }
+
+  .cta-toast-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: clamp(0.88rem, 0.35vw + 0.82rem, 1rem);
+    font-weight: 800;
+    line-height: 1.2;
+    color: #1e1714;
+  }
+
+  .cta-toast-action {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 0.2rem 0.65rem;
+    border-radius: 9999px;
+    border: 1.5px solid #1e1714;
+    background: #fffef7;
+    color: #1e1714;
+    font-size: 0.76rem;
+    font-weight: 900;
+    line-height: 1;
+    white-space: nowrap;
+    box-shadow: 1.5px 1.5px 0px #1e1714;
+    cursor: pointer;
+    transition:
+      transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 0.14s ease;
+  }
+
+  .cta-toast-action:hover {
+    transform: translateY(-1px);
+    box-shadow: 2px 2px 0px #1e1714;
+  }
+
+  .cta-toast-action:active {
+    transform: translateY(1px);
+    box-shadow: none;
+  }
+
+  @keyframes cta-toast-pop {
+    0% {
+      opacity: 0;
+      transform: translateY(4px) scale(0.95);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   /* ── Whole-button Recording Timer Fill (TalkType Architecture) ─────────── */

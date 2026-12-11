@@ -11,51 +11,38 @@
   export let onDraftKeyDown = () => {};
   export let onTyping = () => {};
   export let onCancelDraft = () => {};
-  /** Tags this list already uses — offered while you type, not after. */
+  export let onDraftPaste = () => {};
+  /** Tags this list already uses — offered only when actively typing a #tag. */
   export let suggestedTags = [];
-  /** Other lists in the deck — offered as 1-tap portal targets when drafting a portal. */
+  /** Other lists in the deck — offered only when actively typing a → portal. */
   export let moveTargets = [];
   /** When true, omits the outer <li> wrapper so a parent keyed {#each} owns the animated <li>. */
   export let bare = false;
 
-  $: isDraftSection = /^##\s*/.test(draftItemText);
   $: isDraftPortal = /^(\u2192|->)\s*/.test(draftItemText);
 
-  // Only offer what isn't already in the box, and if user is actively typing a #hashtag, filter by prefix!
+  // Silent inline syntax: reveal minimal suggestion chips ONLY when the user
+  // explicitly types `#` or `→`. Zero permanent pill chrome below the input.
   $: typedTags = extractTags(draftItemText).tags;
   $: hashMatch = draftItemText.match(/(?:^|\s)#([\p{L}\p{N}_-]*)$/u);
   $: partialQuery = hashMatch ? hashMatch[1].toLowerCase() : null;
 
-  $: offers = (() => {
+  $: tagOffers = (() => {
+    if (partialQuery === null) return [];
     const unselected = suggestedTags.filter((tag) => !typedTags.includes(tag));
-    if (partialQuery !== null && partialQuery.length > 0) {
-      const matched = unselected.filter((tag) =>
-        tag.toLowerCase().startsWith(partialQuery),
-      );
-      return matched.slice(0, 6);
+    if (partialQuery.length > 0) {
+      return unselected
+        .filter((tag) => tag.toLowerCase().startsWith(partialQuery))
+        .slice(0, 5);
     }
     return unselected.slice(0, 5);
   })();
 
-  function toggleSectionPrefix() {
-    if (isDraftSection) {
-      draftItemText = draftItemText.replace(/^##\s*/, "");
-    } else {
-      const clean = draftItemText.replace(/^(\u2192|->)\s*/, "");
-      draftItemText = `## ${clean}`;
-    }
-    inputNode?.focus();
-  }
+  $: showInlineSuggestions =
+    (isDraftPortal && moveTargets.length > 0) || tagOffers.length > 0;
 
   function selectPortalTarget(targetName) {
     draftItemText = `→ ${targetName}`;
-    inputNode?.focus();
-  }
-
-  function startNewTag() {
-    if (!/(?:^|\s)#[\p{L}\p{N}_-]*$/u.test(draftItemText)) {
-      draftItemText = `${draftItemText.trimEnd()} #`.trimStart();
-    }
     inputNode?.focus();
   }
 
@@ -68,8 +55,6 @@
           return `${lead}#${tag} `;
         },
       );
-    } else {
-      draftItemText = `${draftItemText.trim()} #${tag} `.trimStart();
     }
     inputNode?.focus();
   }
@@ -96,14 +81,15 @@
       data-lpignore="true"
       data-form-type="other"
       maxlength="240"
-      placeholder="New item… (#tag to filter)"
+      placeholder="New item..."
       aria-label="New item text"
       bind:value={draftItemText}
       bind:this={inputNode}
       on:blur={onSaveDraft}
       on:keydown={onDraftKeyDown}
+      on:paste={onDraftPaste}
       on:input={(event) => onTyping(event.currentTarget.value)}
-      transition:fade={{ duration: 150 }}
+      transition:fade={{ duration: 120 }}
       use:autoFocus
     />
   </div>
@@ -123,7 +109,7 @@
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="2"
+      stroke-width="2.2"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
@@ -131,67 +117,44 @@
       <line x1="6" y1="6" x2="18" y2="18"></line>
     </svg>
   </button>
-  <!-- pointerdown|preventDefault is load-bearing: the input saves on blur,
-       so without it tapping a chip would commit the half-typed item. -->
-  <div
-    class="zl-draft-tags"
-    role="toolbar"
-    aria-label="Line syntax and tag helpers"
-    tabindex="-1"
-    on:pointerdown|preventDefault
-  >
-    <button
-      type="button"
-      class="zl-draft-tag zl-draft-syntax-chip"
-      class:is-active={isDraftSection}
-      data-swipe-ignore="true"
-      title="Make this line a section header"
+
+  {#if showInlineSuggestions}
+    <div
+      class="zl-draft-tags"
+      role="toolbar"
+      aria-label="Suggestions"
+      tabindex="-1"
       on:pointerdown|preventDefault
-      on:click|stopPropagation={toggleSectionPrefix}
     >
-      § Section
-    </button>
-    {#if !isDraftSection && !isDraftPortal && offers.length === 0}
-      <button
-        type="button"
-        class="zl-draft-tag zl-draft-syntax-chip"
-        class:is-active={partialQuery !== null}
-        data-swipe-ignore="true"
-        title="Add a #tag to this item"
-        on:pointerdown|preventDefault
-        on:click|stopPropagation={startNewTag}
-      >
-        # Tag
-      </button>
-    {/if}
-    {#if isDraftPortal && moveTargets.length > 0}
-      {#each moveTargets.slice(0, 5) as target (target.id)}
-        <button
-          type="button"
-          class="zl-draft-tag zl-draft-portal-offer"
-          style={target.primary ? `--tag-colour: ${target.primary}` : ""}
-          data-swipe-ignore="true"
-          on:pointerdown|preventDefault
-          on:click|stopPropagation={() => selectPortalTarget(target.name)}
-        >
-          → {target.name}
-        </button>
-      {/each}
-    {:else}
-      {#each offers as tag (tag)}
-        <button
-          type="button"
-          class="zl-draft-tag"
-          style={`--tag-colour: ${tagColour(tag)}`}
-          data-swipe-ignore="true"
-          on:pointerdown|preventDefault
-          on:click|stopPropagation={() => appendTag(tag)}
-        >
-          #{tag}
-        </button>
-      {/each}
-    {/if}
-  </div>
+      {#if isDraftPortal && moveTargets.length > 0}
+        {#each moveTargets.slice(0, 5) as target (target.id)}
+          <button
+            type="button"
+            class="zl-draft-tag zl-draft-portal-offer"
+            style={target.primary ? `--tag-colour: ${target.primary}` : ""}
+            data-swipe-ignore="true"
+            on:pointerdown|preventDefault
+            on:click|stopPropagation={() => selectPortalTarget(target.name)}
+          >
+            → {target.name}
+          </button>
+        {/each}
+      {:else}
+        {#each tagOffers as tag (tag)}
+          <button
+            type="button"
+            class="zl-draft-tag"
+            style={`--tag-colour: ${tagColour(tag)}`}
+            data-swipe-ignore="true"
+            on:pointerdown|preventDefault
+            on:click|stopPropagation={() => appendTag(tag)}
+          >
+            #{tag}
+          </button>
+        {/each}
+      {/if}
+    </div>
+  {/if}
 {/snippet}
 
 {#if bare}
@@ -199,8 +162,8 @@
 {:else}
   <li
     class="zl-item editing zl-draft-item"
-    in:fly={{ y: 20, duration: 220, delay: staggerDelay }}
-    out:fly={{ y: -12, duration: 180 }}
+    in:fly={{ y: 12, duration: 180, delay: staggerDelay }}
+    out:fly={{ y: -8, duration: 150 }}
     role="listitem"
   >
     {@render draftBody()}

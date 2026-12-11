@@ -73,7 +73,12 @@ function requirePartyKitHost() {
  * @param {string} [password] - Optional password for the room
  * @returns {Promise<{roomId: string, listId: string}>}
  */
-export async function createLiveList(listData, password = null, roomId = null) {
+export async function createLiveList(
+  listData,
+  password = null,
+  roomId = null,
+  lifespan = null,
+) {
   requirePartyKitHost();
 
   const token = getContributorTokenSnapshot();
@@ -83,7 +88,7 @@ export async function createLiveList(listData, password = null, roomId = null) {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ listData, password, roomId }),
+    body: JSON.stringify({ listData, password, roomId, lifespan }),
   });
 
   const payload = await response.json().catch(() => ({}));

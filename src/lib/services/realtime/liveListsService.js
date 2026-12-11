@@ -128,6 +128,8 @@ function upsertLiveList(listId, roomId, listData) {
       ...(existing?.liveSyncPhrase
         ? { liveSyncPhrase: existing.liveSyncPhrase }
         : {}),
+      ...(existing?.livePasscode ? { livePasscode: existing.livePasscode } : {}),
+      ...(existing?.liveLifespan ? { liveLifespan: existing.liveLifespan } : {}),
     },
     listId,
   );
@@ -158,6 +160,9 @@ function createJoinError(event) {
     error.code = "room_full";
     error.message =
       "That list is full (up to six people). Try again when someone leaves.";
+  } else if (event?.code === 1008) {
+    error.code = "wrong_password";
+    error.message = "Enter the passcode to open this shared list.";
   }
 
   return error;
@@ -169,7 +174,12 @@ function createJoinError(event) {
  * @param {string} [password]
  * @returns {Promise<{roomId: string, shareUrl: string}>}
  */
-export async function makeLive(listId, password = null, desiredRoomId = null) {
+export async function makeLive(
+  listId,
+  password = null,
+  desiredRoomId = null,
+  lifespan = null,
+) {
   const listData = getListSnapshot(listId);
 
   if (!listData) {
@@ -188,7 +198,12 @@ export async function makeLive(listId, password = null, desiredRoomId = null) {
     };
   }
 
-  const { roomId } = await createLiveList(listData, password, desiredRoomId);
+  const { roomId } = await createLiveList(
+    listData,
+    password,
+    desiredRoomId,
+    lifespan,
+  );
   await connectToLive(listId, roomId, password);
 
   return {
@@ -201,19 +216,36 @@ export async function makeLive(listId, password = null, desiredRoomId = null) {
 // Both halves lean entirely on the live-list rig that already works: sync is
 // just a live room whose id came from a phrase instead of a random uuid.
 
-export async function startPhraseSync(listId, pregeneratedPhrase = null) {
+export async function startPhraseSync(
+  listId,
+  pregeneratedPhrase = null,
+  options = {},
+) {
   const phrase = pregeneratedPhrase || generateSyncPhrase();
   const roomId = await deriveRoomIdFromPhrase(phrase);
   if (!roomId) throw new Error("Could not build a sync phrase.");
 
-  await makeLive(listId, null, roomId);
+  const cleanPassword =
+    typeof options?.password === "string" && options.password.trim()
+      ? options.password.trim()
+      : null;
+  const lifespan = options?.lifespan || null;
 
-  // Remember the words. The room id can always be re-derived from them, but
-  // not the other way round — lose the phrase and the short link is gone
-  // while the room lives on.
+  await makeLive(listId, cleanPassword, roomId, lifespan);
+
+  // Remember the words (and owner's passcode/lifespan locally). The room id can
+  // always be re-derived from the phrase, and livePasscode never leaves this device.
   const current = getListSnapshot(listId);
   if (current) {
-    listsStore.upsertList({ ...current, liveSyncPhrase: phrase }, listId);
+    listsStore.upsertList(
+      {
+        ...current,
+        liveSyncPhrase: phrase,
+        livePasscode: cleanPassword || undefined,
+        liveLifespan: lifespan || undefined,
+      },
+      listId,
+    );
   }
 
   return {
@@ -658,7 +690,7 @@ export async function resumeLive(listId) {
   if (!list?.isLive || !roomId) return false;
 
   try {
-    await connectToLive(listId, roomId);
+    await connectToLive(listId, roomId, list?.livePasscode || null);
     return true;
   } catch (error) {
     // The room is gone (expired/not found). Your OWN list drops its stale
@@ -671,7 +703,14 @@ export async function resumeLive(listId) {
         listsStore.deleteList(listId);
       } else {
         listsStore.upsertList(
-          { ...list, liveRoomId: null, liveSyncPhrase: null, isLive: false },
+          {
+            ...list,
+            liveRoomId: null,
+            liveSyncPhrase: null,
+            livePasscode: undefined,
+            liveLifespan: undefined,
+            isLive: false,
+          },
           listId,
         );
       }

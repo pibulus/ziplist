@@ -1,9 +1,14 @@
 <script>
-  import { onDestroy } from "svelte";
+  import { onMount, onDestroy, tick as svelteTick } from "svelte";
+  import { fade } from "svelte/transition";
   import { listsStore, getMaxListCount } from "$lib/services/lists/listsStore";
   import { isContributor } from "$lib";
   import { hapticService } from "$lib/services/infrastructure/hapticService";
   import { soundService } from "$lib/services/infrastructure/soundService";
+  import {
+    savedSharedLists,
+    forgetSharedList,
+  } from "$lib/services/realtime/savedSharedLists.js";
   import SingleList from "./SingleList.svelte";
 
   // Subscribe to lists store
@@ -400,6 +405,12 @@
   // as the physics calm — tilt just reads velocity.
   $: tilt = prefersReducedMotion ? 0 : Math.max(-1.3, Math.min(1.3, v * 0.004));
   function handleGlobalKeydown(e) {
+    if (e.key === "Escape" && sharedPopoverOpen) {
+      e.preventDefault();
+      closeSharedPopover();
+      sharedTriggerEl?.focus?.();
+      return;
+    }
     if (!wraps) return;
     if (
       e.target.tagName === "INPUT" ||
@@ -415,6 +426,91 @@
   }
 
   let dotsEl;
+  let sharedPopoverOpen = false;
+  let sharedTriggerEl = null;
+  let sharedPopoverEl = null;
+  let sharedPopoverPos = { top: 0, left: 0 };
+  let isNarrowViewport = false;
+
+  $: useSharedPopover =
+    $savedSharedLists.length > 2 ||
+    (isNarrowViewport && $savedSharedLists.length >= 2);
+  $: if ($savedSharedLists.length === 0 && sharedPopoverOpen) {
+    closeSharedPopover();
+  }
+
+  function closeSharedPopover() {
+    sharedPopoverOpen = false;
+    if (sharedPopoverEl && typeof sharedPopoverEl.hidePopover === "function") {
+      try {
+        sharedPopoverEl.hidePopover();
+      } catch {
+        // Already hidden
+      }
+    }
+  }
+
+  async function toggleSharedPopover() {
+    if (sharedPopoverOpen) {
+      closeSharedPopover();
+      soundService.select();
+      return;
+    }
+
+    if (sharedTriggerEl && typeof window !== "undefined") {
+      const rect = sharedTriggerEl.getBoundingClientRect();
+      const popWidth = 236;
+      const centerLeft = rect.left + rect.width / 2 - popWidth / 2;
+      const clampedLeft = Math.max(
+        12,
+        Math.min(centerLeft, window.innerWidth - popWidth - 12),
+      );
+      sharedPopoverPos = {
+        top: Math.min(rect.bottom + 8, window.innerHeight - 220),
+        left: clampedLeft,
+      };
+    }
+
+    sharedPopoverOpen = true;
+    soundService.select();
+    await svelteTick();
+
+    if (sharedPopoverEl && typeof sharedPopoverEl.showPopover === "function") {
+      try {
+        sharedPopoverEl.showPopover();
+      } catch {
+        // Already open or unsupported
+      }
+    }
+  }
+
+  function handleSharedOutsidePointerDown(event) {
+    if (!sharedPopoverOpen) return;
+    if (
+      sharedPopoverEl?.contains(event.target) ||
+      sharedTriggerEl?.contains(event.target)
+    ) {
+      return;
+    }
+    closeSharedPopover();
+  }
+
+  function handleSharedViewportChange() {
+    if (typeof window !== "undefined") {
+      isNarrowViewport = window.innerWidth <= 520;
+    }
+    if (sharedPopoverOpen) closeSharedPopover();
+  }
+
+  onMount(() => {
+    if (typeof window !== "undefined") {
+      isNarrowViewport = window.innerWidth <= 520;
+      window.addEventListener("pointerdown", handleSharedOutsidePointerDown);
+      window.addEventListener("resize", handleSharedViewportChange);
+      window.addEventListener("scroll", handleSharedViewportChange, true);
+    }
+  });
+
   $: if (dotsEl && activeListId) {
     requestAnimationFrame(() => {
       dotsEl
@@ -426,6 +522,11 @@
   onDestroy(() => {
     stopFlight();
     unsubscribe();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerdown", handleSharedOutsidePointerDown);
+      window.removeEventListener("resize", handleSharedViewportChange);
+      window.removeEventListener("scroll", handleSharedViewportChange, true);
+    }
   });
 </script>
 
@@ -521,7 +622,102 @@
         </svg>
       </button>
     {/if}
+
+    {#if $savedSharedLists.length > 0}
+      <span class="dock-divider" aria-hidden="true"></span>
+      {#if useSharedPopover}
+        <button
+          bind:this={sharedTriggerEl}
+          type="button"
+          class="dock-shared-trigger"
+          class:is-open={sharedPopoverOpen}
+          aria-expanded={sharedPopoverOpen}
+          aria-haspopup="menu"
+          on:click={toggleSharedPopover}
+        >
+          <span
+            class="dock-shared-ring"
+            style={`--shared-color: ${$savedSharedLists[0]?.color || "#62c9e8"}`}
+            aria-hidden="true"
+          ></span>
+          <span>Shared · {$savedSharedLists.length}</span>
+          <span class="dock-shared-caret" aria-hidden="true">▾</span>
+        </button>
+      {:else}
+        <div class="dock-shared-inline" aria-label="Shared with me">
+          {#each $savedSharedLists as entry (entry.roomId)}
+            <div
+              class="dock-shared-pill"
+              style={`--shared-color: ${entry.color || "#62c9e8"}`}
+            >
+              <a
+                href={`/live/${encodeURIComponent(entry.roomId)}`}
+                class="dock-shared-link"
+                title={`Open shared list "${entry.name}"`}
+              >
+                <span class="dock-shared-ring" aria-hidden="true"></span>
+                <span class="dock-shared-name">{entry.name}</span>
+              </a>
+              <button
+                type="button"
+                class="dock-shared-remove"
+                on:click={() => {
+                  forgetSharedList(entry.roomId);
+                  soundService.select();
+                }}
+                aria-label={`Remove ${entry.name} from shared lists`}
+                title="Remove shared list"
+              >
+                ×
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
   </div>
+
+  {#if sharedPopoverOpen && $savedSharedLists.length > 0}
+    <div
+      bind:this={sharedPopoverEl}
+      popover="manual"
+      class="dock-shared-popover"
+      role="menu"
+      aria-label="Shared with me"
+      style="top: {sharedPopoverPos.top}px; left: {sharedPopoverPos.left}px;"
+      transition:fade={{ duration: 130 }}
+    >
+      <div class="dock-shared-popover-title">Shared with me</div>
+      {#each $savedSharedLists as entry (entry.roomId)}
+        <div
+          class="dock-shared-popover-row"
+          style={`--shared-color: ${entry.color || "#62c9e8"}`}
+        >
+          <a
+            href={`/live/${encodeURIComponent(entry.roomId)}`}
+            role="menuitem"
+            class="dock-shared-popover-link"
+            on:click={closeSharedPopover}
+          >
+            <span class="dock-shared-ring" aria-hidden="true"></span>
+            <span class="dock-shared-name">{entry.name}</span>
+          </a>
+          <button
+            type="button"
+            class="dock-shared-popover-remove"
+            on:click={() => {
+              forgetSharedList(entry.roomId);
+              soundService.select();
+            }}
+            aria-label={`Remove ${entry.name}`}
+            title="Remove shared list"
+          >
+            ×
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   <div class="lists-wrapper" bind:this={wrapperEl} style="--tilt: {tilt}deg;">
     {#if lists.length === 0}
@@ -955,5 +1151,267 @@
 
   .nav-add-list:active {
     transform: scale(0.88);
+  }
+
+  /* ── Integrated Shared-with-me controls inside the centered dock ─────── */
+  .dock-divider {
+    width: 1.5px;
+    height: 18px;
+    margin: 0 0.25rem;
+    border-radius: 999px;
+    background: rgba(30, 23, 20, 0.2);
+    flex-shrink: 0;
+  }
+
+  .dock-shared-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+    padding-right: 0.2rem;
+  }
+
+  .dock-shared-pill {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 138px;
+    height: 34px;
+    border: 2px solid #1e1714;
+    border-radius: 9999px;
+    background: #fffef7;
+    color: #1e1714;
+    box-shadow: 1.5px 1.5px 0 #1e1714;
+    font-family: "Space Mono", monospace;
+    font-size: 0.74rem;
+    font-weight: 800;
+    transition:
+      transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 0.15s ease,
+      background-color 0.15s ease;
+  }
+
+  .dock-shared-pill:hover {
+    background: #fbf1e4;
+    transform: translateY(-1px);
+    box-shadow: 2.5px 2.5px 0 #1e1714;
+  }
+
+  .dock-shared-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    height: 100%;
+    padding: 0 0.2rem 0 0.55rem;
+    color: inherit;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .dock-shared-ring {
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+    border-radius: 9999px;
+    background: var(--shared-color, #62c9e8);
+    border: 1.5px solid #1e1714;
+    box-shadow: 0 0 0 2px
+      color-mix(in srgb, var(--shared-color, #62c9e8) 32%, transparent);
+  }
+
+  .dock-shared-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dock-shared-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    margin-right: 2px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 9999px;
+    background: transparent;
+    color: #3a2f2a;
+    font-size: 0.95rem;
+    font-weight: 900;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      background-color 0.14s ease,
+      color 0.14s ease,
+      transform 0.14s ease;
+  }
+
+  .dock-shared-remove:hover,
+  .dock-shared-remove:focus-visible {
+    background: color-mix(in srgb, #ff8a7a 28%, #fffef7);
+    color: #1e1714;
+    outline: none;
+  }
+
+  .dock-shared-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 34px;
+    padding: 0 0.65rem 0 0.55rem;
+    margin-right: 0.2rem;
+    border: 2px solid #1e1714;
+    border-radius: 9999px;
+    background: #fffef7;
+    color: #1e1714;
+    box-shadow: 1.5px 1.5px 0 #1e1714;
+    font-family: "Space Mono", monospace;
+    font-size: 0.74rem;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 0.15s ease,
+      background-color 0.15s ease;
+  }
+
+  .dock-shared-trigger:hover,
+  .dock-shared-trigger.is-open {
+    background: #fbf1e4;
+    transform: translateY(-1px);
+    box-shadow: 2.5px 2.5px 0 #1e1714;
+  }
+
+  .dock-shared-caret {
+    font-size: 0.72rem;
+    line-height: 1;
+    transition: transform 0.16s ease;
+  }
+
+  .dock-shared-trigger.is-open .dock-shared-caret {
+    transform: rotate(180deg);
+  }
+
+  .dock-shared-popover {
+    margin: 0;
+    inset: auto;
+    position: fixed;
+    z-index: 9999;
+    width: 14.75rem;
+    padding: 0.45rem;
+    border: 2px solid #1e1714;
+    border-radius: 1.1rem;
+    background: #fffef7;
+    color: #1e1714;
+    box-shadow: 3.5px 3.5px 0 #1e1714;
+    font-family: "Space Mono", monospace;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .dock-shared-popover-title {
+    padding: 0.2rem 0.55rem 0.3rem;
+    font-size: 0.66rem;
+    font-weight: 900;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #5c514a;
+  }
+
+  .dock-shared-popover-row {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: 0.75rem;
+    transition: background-color 0.12s ease;
+  }
+
+  .dock-shared-popover-row:hover {
+    background: #fbf1e4;
+  }
+
+  .dock-shared-popover-link {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 40px;
+    padding: 0.35rem 0.4rem 0.35rem 0.55rem;
+    color: #1e1714;
+    font-size: 0.8rem;
+    font-weight: 800;
+    text-decoration: none;
+  }
+
+  .dock-shared-popover-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 9999px;
+    background: transparent;
+    color: #5c514a;
+    font-size: 1rem;
+    font-weight: 900;
+    cursor: pointer;
+  }
+
+  .dock-shared-popover-remove:hover,
+  .dock-shared-popover-remove:focus-visible {
+    background: color-mix(in srgb, #ff8a7a 28%, #fffef7);
+    color: #1e1714;
+    outline: none;
+  }
+
+  @media (max-width: 520px) {
+    .list-nav {
+      max-width: calc(100vw - 1rem);
+      gap: 0.08rem;
+      padding: 0 0.2rem;
+    }
+
+    .nav-arrow {
+      width: 32px;
+      min-width: 32px;
+    }
+
+    .dot {
+      width: 32px;
+      min-width: 24px;
+    }
+
+    .nav-add-list {
+      width: 34px;
+      min-width: 34px;
+      margin-left: 0.05rem;
+    }
+
+    .dock-divider {
+      margin: 0 0.2rem;
+    }
+
+    .dock-shared-trigger {
+      flex-shrink: 0;
+      height: 32px;
+      padding: 0 0.52rem 0 0.45rem;
+      margin-right: 0.1rem;
+      font-size: 0.7rem;
+      gap: 0.28rem;
+    }
+
+    .dock-shared-pill {
+      max-width: 112px;
+      height: 32px;
+      font-size: 0.7rem;
+    }
   }
 </style>

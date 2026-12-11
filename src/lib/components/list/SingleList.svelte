@@ -15,10 +15,9 @@
     splitPastedList,
     listToText,
   } from "$lib/services/lists/listTextFormat.js";
-  import { generateShareableUrl } from "$lib/services/share";
   import { normalizeTags, tagColour } from "$lib/services/lists/itemTags";
   import { notePwaMoment } from "$lib/services/pwa/installMoments.js";
-  import { fade, slide } from "svelte/transition";
+  import { fade } from "svelte/transition";
   import { cubicOut, backOut, quintOut } from "svelte/easing";
   import { flip } from "svelte/animate";
 
@@ -120,7 +119,6 @@
     readStoredSupporterCode,
     getVaultHash,
   } from "$lib/services/vaultHashStorage.js";
-  import { setAvatarName } from "$lib/services/realtime/avatarService.js";
   import { autoFocus } from "./autoFocus.js";
   import {
     PULL_THRESHOLD,
@@ -146,7 +144,6 @@
   let isCommittingDraft = false;
   let editingListName = false;
   let editedListName = "";
-  let isMagicParsing = false; // AI smart paste in progress
   let activeTagFilter = null; // Filter items in list by tag
   let undoDelete = null;
   let undoDeleteTimer = null;
@@ -189,15 +186,6 @@
   let touchDragAutoScrollFrame = null;
   let touchDragListenersAttached = false;
   let fatePickedItemId = null;
-  let editingCollaboratorName = false;
-  let collaboratorNameDraft = "";
-  let collaboratorInputNode = null;
-  let linkCopied = false;
-  let linkCopiedTimer = null;
-  let textCopied = false;
-  let textCopiedTimer = null;
-  let phraseCopied = false;
-  let phraseCopiedTimer = null;
   let fatePickTimer = null;
   let diceRolling = false;
   let diceRollTimer = null;
@@ -225,8 +213,7 @@
         allLists = nextLists;
         if (state.activeListId && state.activeListId !== nextListId) {
           movingItemId = null;
-          shareTrayOpen = false;
-          manageTrayOpen = false;
+          closeManageMenu();
         }
         const foundList = nextLists.find((l) => l.id === nextListId);
         // Only reassign `list` when this list's object reference actually changed
@@ -335,6 +322,10 @@
       window.addEventListener("ziplist-heart", handleRemoteHeart);
       window.addEventListener("ziplist-item-checked", handleRemoteItemChecked);
       window.addEventListener("keydown", handleGlobalKeyDown);
+      window.addEventListener("keydown", handlePopoverEscape);
+      window.addEventListener("pointerdown", handleWindowPointerDown);
+      window.addEventListener("scroll", handleWindowViewportChange, true);
+      window.addEventListener("resize", handleWindowViewportChange);
       window.addEventListener(
         "ziplist-avatar-changed",
         handleLocalAvatarChange,
@@ -367,9 +358,6 @@
       liveListsService.broadcastItemFocus(list.id, null);
     }
     if (undoDeleteTimer) clearTimeout(undoDeleteTimer);
-    if (linkCopiedTimer) clearTimeout(linkCopiedTimer);
-    if (textCopiedTimer) clearTimeout(textCopiedTimer);
-    if (phraseCopiedTimer) clearTimeout(phraseCopiedTimer);
     if (fatePickTimer) clearTimeout(fatePickTimer);
     if (diceRollTimer) clearTimeout(diceRollTimer);
     clearCelebrationTimers();
@@ -396,6 +384,10 @@
         handleRemoteItemChecked,
       );
       window.removeEventListener("keydown", handleGlobalKeyDown);
+      window.removeEventListener("keydown", handlePopoverEscape);
+      window.removeEventListener("pointerdown", handleWindowPointerDown);
+      window.removeEventListener("scroll", handleWindowViewportChange, true);
+      window.removeEventListener("resize", handleWindowViewportChange);
       window.removeEventListener(
         "ziplist-avatar-changed",
         handleLocalAvatarChange,
@@ -458,35 +450,6 @@
     }
   }
 
-  async function startEditingCollaboratorName() {
-    collaboratorNameDraft = localAvatar || "";
-    editingCollaboratorName = true;
-    hapticService.selection();
-    soundService.select();
-    await tick();
-    collaboratorInputNode?.focus();
-    collaboratorInputNode?.select?.();
-  }
-
-  function commitCollaboratorName() {
-    if (!editingCollaboratorName) return;
-    localAvatar = setAvatarName(collaboratorNameDraft);
-    collaboratorNameDraft = localAvatar;
-    editingCollaboratorName = false;
-    soundService.select();
-  }
-
-  function handleCollaboratorKeyDown(event) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      commitCollaboratorName();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      editingCollaboratorName = false;
-      collaboratorNameDraft = localAvatar;
-    }
-  }
-
   function subscribeToLiveStores(nextListId) {
     if (!nextListId) return;
 
@@ -510,16 +473,37 @@
     });
   }
 
-  function showListStatus(message, success = false) {
+  function showListStatus(
+    message,
+    success = false,
+    duration = null,
+    action = null,
+  ) {
     if (typeof window === "undefined" || !message) return;
     window.dispatchEvent(
       new CustomEvent("ziplist:toast", {
         detail: {
           message,
           type: success ? "success" : "warning",
+          ...(duration ? { duration } : {}),
+          ...(action ? { action } : {}),
         },
       }),
     );
+  }
+
+  function dismissTip(event) {
+    const el = event?.currentTarget;
+    if (el && el.setAttribute) {
+      el.setAttribute("data-tip-hidden", "true");
+    }
+  }
+
+  function resetTip(event) {
+    const el = event?.currentTarget;
+    if (el && el.removeAttribute) {
+      el.removeAttribute("data-tip-hidden");
+    }
   }
 
   function scheduleCelebration(callback, delay) {
@@ -593,67 +577,6 @@
     return phrase ? `${window.location.origin}/j/${phrase}` : "";
   }
 
-  async function copyShareUrl() {
-    let targetUrl = "";
-    if (isLive) {
-      targetUrl = resolveActiveLiveUrl();
-      if (!targetUrl) {
-        showListStatus("Live link is still warming up.");
-        soundService.locked();
-        return;
-      }
-    } else {
-      if (!shareableList?.items?.length) {
-        showListStatus("Add an item before sharing.");
-        soundService.locked();
-        return;
-      }
-      targetUrl = generateShareableUrl(shareableList);
-    }
-
-    const copied = await copyTextToClipboard(targetUrl);
-    hapticService.selection();
-    if (copied) {
-      linkCopied = true;
-      if (linkCopiedTimer) clearTimeout(linkCopiedTimer);
-      linkCopiedTimer = setTimeout(() => {
-        linkCopied = false;
-        linkCopiedTimer = null;
-      }, 2200);
-      soundService.copySuccess({ force: true });
-      showListStatus(isLive ? "Live link copied" : "List link copied", true);
-    } else {
-      soundService.locked({ force: true });
-      showListStatus("Copy needs browser permission.");
-    }
-  }
-
-  async function handleShareLiveList(shareUrl = null) {
-    const liveUrl = shareUrl || resolveActiveLiveUrl();
-    if (!liveUrl) {
-      showListStatus("Live link is not ready yet");
-      soundService.locked();
-      return;
-    }
-
-    // URL-only on navigator.share so iOS Share Sheet "Copy" copies a clean URL
-    // and AirDrop opens Safari directly instead of creating a prose snippet.
-    if (typeof navigator !== "undefined" && navigator.share) {
-      try {
-        await navigator.share({
-          title: list.name ? `${list.name} · ZipList` : "Live ZipList",
-          url: liveUrl,
-        });
-        soundService.copySuccess({ force: true });
-        return;
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-      }
-    }
-
-    await copyShareUrl();
-  }
-
   // Copy a plain checklist, not a static link masquerading as "Copy List".
   async function handleShareList(listToShare = list) {
     if (!listToShare || !listToShare.items || listToShare.items.length === 0) {
@@ -664,12 +587,6 @@
 
     try {
       if (await copyTextToClipboard(listToText(listToShare))) {
-        textCopied = true;
-        if (textCopiedTimer) clearTimeout(textCopiedTimer);
-        textCopiedTimer = setTimeout(() => {
-          textCopied = false;
-          textCopiedTimer = null;
-        }, 2000);
         showListStatus("Checklist text copied", true);
         soundService.copySuccess({ force: true });
         if (
@@ -690,12 +607,12 @@
     }
   }
 
-  // Make list live (real-time collaboration)
-  async function handleMakeLive() {
+  // Make list live (real-time collaboration) — accepts optional { password, lifespan }
+  async function handleMakeLive(options = {}) {
     if (!liveFeatureAvailable) {
       showListStatus("Live collaboration is not configured right now");
       soundService.locked();
-      return;
+      return { ok: false, error: "Live collaboration is unavailable right now." };
     }
 
     const maxLiveLists = $isContributor
@@ -705,26 +622,25 @@
       !liveListsService.isLive(list?.id) &&
       liveListsService.getLiveListCount() >= maxLiveLists
     ) {
-      showListStatus(
-        $isContributor
-          ? `ZipList runs ${maxLiveLists} live lists at once. End one to start another.`
-          : `Free ZipList runs one live list at a time. End that one or unlock more room.`,
-      );
+      const msg = $isContributor
+        ? `ZipList runs ${maxLiveLists} live lists at once. End one to start another.`
+        : `Free ZipList runs one live list at a time. End that one or unlock more room.`;
+      showListStatus(msg);
       hapticService.notification("warning");
       soundService.locked({ force: true });
       if (!$isContributor) requestContributorUnlock();
-      return;
+      return { ok: false, error: msg };
     }
 
     if (!list || !list.id) {
       showListStatus("Open a list before starting live sharing.");
       soundService.locked();
-      return;
+      return { ok: false, error: "Open a list before starting live sharing." };
     }
 
     if (isMakingLive) {
       soundService.select();
-      return;
+      return { ok: false };
     }
 
     isMakingLive = true;
@@ -749,6 +665,10 @@
       const { shareUrl, phrase } = await liveListsService.startPhraseSync(
         list.id,
         pregeneratedPhrase,
+        {
+          password: options?.password || null,
+          lifespan: options?.lifespan || null,
+        },
       );
       syncPhrase = phrase;
       isLive = true;
@@ -756,14 +676,6 @@
       let copied = copiedImmediately;
       if (!copied && shareUrl) {
         copied = await copyTextToClipboard(shareUrl).catch(() => false);
-      }
-      if (copied) {
-        linkCopied = true;
-        if (linkCopiedTimer) clearTimeout(linkCopiedTimer);
-        linkCopiedTimer = setTimeout(() => {
-          linkCopied = false;
-          linkCopiedTimer = null;
-        }, 2200);
       }
 
       showListStatus(
@@ -773,16 +685,17 @@
       soundService.success({ force: true });
 
       subscribeToLiveStores(list.id);
+      return { ok: true, shareUrl, phrase };
     } catch (error) {
       console.error("Failed to make list live:", error);
       const isConfigFault =
         error?.code === "live_misconfigured" || error?.status === 503;
-      showListStatus(
-        isConfigFault
-          ? "Live rooms unavailable right now. Copy link still works."
-          : "Live room needs one more try.",
-      );
+      const errMsg = isConfigFault
+        ? "Live rooms unavailable right now."
+        : "Live room needs one more try.";
+      showListStatus(errMsg);
       soundService.error({ force: true });
+      return { ok: false, error: errMsg };
     } finally {
       isMakingLive = false;
     }
@@ -1833,48 +1746,6 @@
     return match?.primary || "";
   }
 
-  // ── Tidy: one considered order, chosen once ────────────────────────────
-  // Not a live view and not a rule. The model may only permute what is here;
-  // if it tries to add, drop or duplicate anything the order is ignored.
-  let isTidying = false;
-  async function tidyActiveItems() {
-    if (isTidying) return;
-    const pool = activeItems;
-    if (pool.length < 3) return;
-
-    isTidying = true;
-    try {
-      const response = await fetch("/api/gemini", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          task: "order",
-          items: pool.map((item) => ({ id: item.id, text: item.text })),
-        }),
-      });
-      const payload = await response.json();
-      const order = Array.isArray(payload?.order) ? payload.order : null;
-      if (!order) throw new Error("no order");
-
-      const rank = new Map(order.map((id, index) => [id, index]));
-      const freshActive = list.items.filter((i) => !i.checked);
-      const freshDone = list.items.filter((i) => i.checked);
-      const sorted = [...freshActive].sort(
-        (a, b) =>
-          (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
-          (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER),
-      );
-      listsService.reorderItems([...sorted, ...freshDone], list.id);
-      showListStatus("Tidied", true, 2400);
-      hapticService.impact("light");
-      soundService.add({ force: true });
-    } catch {
-      showListStatus("Could not tidy just now. The order is unchanged.", false);
-    } finally {
-      isTidying = false;
-    }
-  }
-
   $: checkableActiveItems = activeItems.filter(isCheckableItem);
 
   // ── Fate: let the list decide ──────────────────────────────────────────
@@ -1946,10 +1817,6 @@
     showListStatus("Shuffled. Fate decides.", true, 2200);
   }
 
-  // Sort is a toggle, not a one-way trip: press once for oldest-first, again
-  // for newest-first. The tooltip advertises what the NEXT press does.
-  let sortNewestFirst = false;
-
   // ── Send an item to another list ───────────────────────────────────────
   // listsStore.moveItem has been fully implemented (dedupe guard, insert
   // above the checked block, reindex both sides) and completely unreachable —
@@ -1980,19 +1847,15 @@
 
   $: moveTargets = computeMoveTargets(allLists, list.id);
 
-  // ── Share tray ─────────────────────────────────────────────────────────
-  // Sharing, and nothing else. A link icon should never be where someone
-  // finds "Delete this list" — that pair lives in the ⋯ tray now.
-  let shareTrayOpen = false;
-  let shareInputMode = null;
+  // ── Share modal & ⋯ floating popover ───────────────────────────────────
   let pasteText = "";
   let syncPhrase = "";
 
-  // ── Manage tray (the ⋯) ────────────────────────────────────────────────
-  // These two sat under a hairline at the foot of the share tray. Grouping
-  // them there was tidy and still wrong: they are not ways of sending a
-  // list, they are ways of ending one.
   let manageTrayOpen = false;
+  let manageButtonNode = null;
+  let managePopoverNode = null;
+  let manageMenuPos = { top: 0, right: 16 };
+  let confirmDeleteArmed = false;
 
   $: nonLiveListCount = allLists.filter(
     (l) => typeof l?.id !== "string" || !l.id.startsWith("live_"),
@@ -2000,133 +1863,166 @@
   $: canDeleteList = showListManagement && nonLiveListCount > 1;
   $: canManageList =
     list.items.length > 0 || canDeleteList || showListManagement;
-  // If managing is no longer possible, close the drawer.
-  $: if (!canManageList && manageTrayOpen) manageTrayOpen = false;
-
-  // ── Sending part of a list ─────────────────────────────────────────────
-  // Only ever appears on a list that HAS tags — a filter row on a list with
-  // nothing to filter is furniture, and most lists never grow a single tag.
-  // The filter shapes what LEAVES: the copy, the text, the file, the QR.
-  // A live room is the whole list by definition, so the row hides there.
-  let shareTagFilter = null;
-
-  $: shareableList = shareTagFilter
-    ? {
-        ...list,
-        items: list.items.filter((item) =>
-          (item.tags ?? []).includes(shareTagFilter),
-        ),
-      }
-    : list;
-
-  $: shareFilterCount = shareableList.items.length;
-
-  // Switching lists takes its tags with it; a stale filter would silently
-  // send an empty list.
-  $: if (list.id) shareTagFilter = null;
-
-  function toggleShareTag(tag) {
-    shareTagFilter = shareTagFilter === tag ? null : tag;
-    hapticService.selection();
-    soundService.select();
-  }
+  $: if (!canManageList && manageTrayOpen) closeManageMenu();
 
   $: effectiveSyncPhrase = list?.liveSyncPhrase || syncPhrase || "";
+  $: liveParticipantCount = Math.max(1, remotePresence.length + 1);
 
-  function toggleShareTray() {
-    shareTrayOpen = !shareTrayOpen;
-    if (shareTrayOpen) {
-      manageTrayOpen = false;
-      shareInputMode = null;
-      movingItemId = null;
+  function closeManageMenu() {
+    manageTrayOpen = false;
+    confirmDeleteArmed = false;
+    if (
+      managePopoverNode &&
+      typeof managePopoverNode.hidePopover === "function"
+    ) {
+      try {
+        managePopoverNode.hidePopover();
+      } catch {
+        // Already hidden
+      }
     }
-    if (!shareTrayOpen) {
-      shareInputMode = null;
-      editingCollaboratorName = false;
-      if (!isLive) syncPhrase = "";
-      shareTagFilter = null;
-    } else if (isLive && !effectiveSyncPhrase) {
+  }
+
+  function handleWindowPointerDown(event) {
+    if (!manageTrayOpen) return;
+    const target = event.target;
+    if (
+      managePopoverNode?.contains(target) ||
+      manageButtonNode?.contains(target)
+    ) {
+      return;
+    }
+    closeManageMenu();
+  }
+
+  function handleWindowViewportChange() {
+    if (manageTrayOpen) closeManageMenu();
+  }
+
+  function handlePopoverEscape(event) {
+    if (event.key === "Escape" && manageTrayOpen) {
+      event.preventDefault();
+      closeManageMenu();
+      manageButtonNode?.focus?.();
+    }
+  }
+
+  async function toggleManageTray(event) {
+    dismissTip(event);
+    if (manageTrayOpen) {
+      closeManageMenu();
+      soundService.select();
+      return;
+    }
+
+    confirmDeleteArmed = false;
+    movingItemId = null;
+
+    if (manageButtonNode && typeof window !== "undefined") {
+      const rect = manageButtonNode.getBoundingClientRect();
+      const menuWidth = 212;
+      const rightOffset = Math.max(
+        12,
+        Math.min(
+          window.innerWidth - rect.right,
+          window.innerWidth - menuWidth - 12,
+        ),
+      );
+      const topOffset = Math.min(rect.bottom + 8, window.innerHeight - 260);
+      manageMenuPos = { top: Math.max(12, topOffset), right: rightOffset };
+    }
+
+    manageTrayOpen = true;
+    soundService.select();
+    await tick();
+
+    if (
+      managePopoverNode &&
+      typeof managePopoverNode.showPopover === "function"
+    ) {
+      try {
+        managePopoverNode.showPopover();
+      } catch {
+        // Already open or unsupported
+      }
+    }
+  }
+
+  function openShareLiveModal(event) {
+    dismissTip(event);
+    closeManageMenu();
+    movingItemId = null;
+
+    if (isLive && !effectiveSyncPhrase) {
       const shareUrl = liveListsService.getShareUrl(list.id) || "";
       const phraseMatch = shareUrl.match(/\/j\/([a-z-]+)$/i);
       if (phraseMatch) syncPhrase = phraseMatch[1];
     }
-    soundService.select();
+
+    const liveUrl = isLive ? resolveActiveLiveUrl() : "";
+
+    window.dispatchEvent(
+      new CustomEvent("ziplist-open-share", {
+        detail: {
+          listName: list.name || "List",
+          isLive: Boolean(isLive),
+          liveFeatureAvailable: Boolean(liveFeatureAvailable),
+          canEndLive: Boolean(showListManagement),
+          shareUrl: liveUrl,
+          syncPhrase: isLive ? effectiveSyncPhrase : "",
+          livePasscode: isLive ? list?.livePasscode || "" : "",
+          participantCount: liveParticipantCount,
+          passportFace,
+          onStartLive: (opts) => handleMakeLive(opts),
+          onEndLive: () => handleStopLive(),
+          onCopyText: () => copyListText(),
+          onSendHeart: isLive ? () => tapHeart() : null,
+        },
+      }),
+    );
   }
 
-  function toggleManageTray() {
-    manageTrayOpen = !manageTrayOpen;
-    if (manageTrayOpen) {
-      shareTrayOpen = false;
-      editingCollaboratorName = false;
-      movingItemId = null;
-    } else {
-      shareInputMode = null;
-    }
-    soundService.select();
-  }
-
-  function toggleShareInput() {
-    shareInputMode = shareInputMode === "paste" ? null : "paste";
+  function openPasteListModal() {
+    closeManageMenu();
+    window.dispatchEvent(
+      new CustomEvent("ziplist-open-paste", {
+        detail: {
+          listName: list.name || "List",
+          onSmartSplit: (raw) => magicAiPaste(raw),
+          onAddLines: (raw) => pasteItemsIn(raw),
+        },
+      }),
+    );
   }
 
   async function copyListText() {
-    const listToShare = shareableList;
-    await handleShareList(listToShare);
+    await handleShareList(list);
   }
 
   async function handleStopLive() {
     if (!list?.id) return;
     liveListsService.disconnectFromLive(list.id);
     listsStore.upsertList(
-      { id: list.id, isLive: false, liveRoomId: null, liveSyncPhrase: null },
+      {
+        id: list.id,
+        isLive: false,
+        liveRoomId: null,
+        liveSyncPhrase: null,
+        livePasscode: undefined,
+        liveLifespan: undefined,
+      },
       list.id,
     );
     isLive = false;
     syncPhrase = "";
-    editingCollaboratorName = false;
-    shareTrayOpen = false;
     showListStatus("Live room closed", true);
     hapticService.impact("medium");
     soundService.close({ force: true });
   }
 
-  function qrThisList() {
-    if (!shareableList?.items?.length && !isLive) {
-      showListStatus("Add an item before sharing.");
-      soundService.locked();
-      return;
-    }
-
-    const rawUrl = isLive
-      ? resolveActiveLiveUrl() || generateShareableUrl(shareableList)
-      : generateShareableUrl(shareableList);
-
-    window.dispatchEvent(
-      new CustomEvent("ziplist-open-qr", {
-        detail: {
-          shareUrl: rawUrl,
-          title: isLive
-            ? `Live · "${list.name || "List"}"`
-            : `Scan "${list.name || "List"}"`,
-          subtitle: isLive
-            ? "Scan with any phone camera to edit together in real time"
-            : "Scan with any phone camera to open and save this list",
-          syncPhrase: isLive ? effectiveSyncPhrase : "",
-          isLive: Boolean(isLive),
-          onStartLive: liveFeatureAvailable
-            ? async () => {
-                await handleMakeLive();
-                if (isLive) qrThisList();
-              }
-            : null,
-        },
-      }),
-    );
-    shareTrayOpen = false;
-  }
-
-  function pasteItemsIn() {
-    const { name, items: parsedItems } = splitPastedList(pasteText);
+  function pasteItemsIn(rawInput = pasteText) {
+    const sourceText = typeof rawInput === "string" ? rawInput : pasteText;
+    const { name, items: parsedItems } = splitPastedList(sourceText);
     const canAdoptName = Boolean(
       name && (!list.name || DEFAULT_LIST_NAMES.has(list.name)),
     );
@@ -2135,7 +2031,7 @@
 
     if (!items.length && !canAdoptName) {
       showListStatus("Nothing in there to add.", false, 2200);
-      return;
+      return false;
     }
     if (canAdoptName) {
       listsStore.renameList(name, list.id);
@@ -2143,27 +2039,27 @@
     const result = items.length ? listsService.addItems(items, list.id) : null;
     const added = result?.addedCount ?? 0;
     pasteText = "";
-    shareInputMode = null;
-    manageTrayOpen = false;
+    closeManageMenu();
     showListStatus(
       added === 0 && canAdoptName
-        ? `Renamed to "${name}".`
+        ? `Renamed to "${name}"`
         : added === 0
-          ? "Those were all here already."
-          : `Added ${added} ${added === 1 ? "thing" : "things"}${canAdoptName ? ` to "${name}"` : ""}.`,
+          ? "Those were already on the list"
+          : `Added ${added} ${added === 1 ? "item" : "items"}${canAdoptName ? ` to "${name}"` : ""}`,
       added > 0 || canAdoptName,
-      2400,
+      2800,
     );
     if (added || canAdoptName) soundService.copySuccess({ force: true });
+    return true;
   }
 
-  async function magicAiPaste() {
-    if (!pasteText.trim()) {
+  async function magicAiPaste(rawInput = pasteText) {
+    const sourceText = typeof rawInput === "string" ? rawInput : pasteText;
+    if (!sourceText.trim()) {
       showListStatus("Paste some text first.", false, 2200);
-      return;
+      return false;
     }
 
-    isMagicParsing = true;
     showListStatus("Splitting into items...", true, 4000);
     hapticService.impact("light");
 
@@ -2171,7 +2067,7 @@
       const existing = list.items.map((i) => i.text);
       const existingTags = listsStore.getAllTags();
       const result = await geminiService.parseUnstructuredText(
-        pasteText,
+        sourceText,
         existing,
         existingTags,
       );
@@ -2185,32 +2081,95 @@
         const added = addResult?.addedCount ?? result.items.length;
 
         pasteText = "";
-        shareInputMode = null;
-        manageTrayOpen = false;
+        closeManageMenu();
 
         showListStatus(
           `Added ${added} ${added === 1 ? "item" : "items"}${
             result.title ? ` to "${result.title}"` : ""
-          }.`,
+          }`,
           true,
-          3000,
+          2800,
         );
         soundService.add({ force: true });
         hapticService.notification("success");
+        return true;
       } else {
-        pasteItemsIn();
+        return pasteItemsIn(sourceText);
       }
     } catch (err) {
       console.warn("Smart split fallback:", err);
       showListStatus(
-        "Smart split unavailable. Added line by line.",
+        "Smart split unavailable · added as lines",
         false,
-        2500,
+        2800,
       );
-      pasteItemsIn();
-    } finally {
-      isMagicParsing = false;
+      return pasteItemsIn(sourceText);
     }
+  }
+
+  // Direct multi-line paste inside "+ Add item" splits lines immediately and
+  // offers a one-tap "Merge as 1?" action inside the morphing CTA pill.
+  function handleDraftPaste(event) {
+    const raw = event?.clipboardData?.getData?.("text/plain") || "";
+    if (!raw || !/[\r\n]/.test(raw)) return;
+
+    const { name, items: parsedItems } = splitPastedList(raw);
+    const lines = name ? [name, ...parsedItems] : parsedItems;
+    if (lines.length < 2) return;
+
+    event.preventDefault();
+    const beforeIds = new Set(list.items.map((i) => i.id));
+    const addResult = listsService.addItems(lines, list.id);
+    const addedCount = addResult?.addedCount ?? 0;
+
+    draftItemActive = false;
+    draftAfterItemId = null;
+    draftItemText = "";
+    clearDraftActivity();
+
+    if (addedCount < 1) {
+      showListStatus("Those were already on the list", false, 2400);
+      return;
+    }
+
+    const latestList = get(listsStore).lists.find((l) => l.id === list.id);
+    const addedIds = (latestList?.items || [])
+      .filter((i) => !beforeIds.has(i.id))
+      .map((i) => i.id);
+    const mergedText = lines.join(" · ").slice(0, 220);
+
+    soundService.add({ force: true });
+    hapticService.selection();
+
+    showListStatus(
+      `Added ${addedCount} ${addedCount === 1 ? "line" : "lines"}`,
+      true,
+      4500,
+      addedIds.length > 1
+        ? {
+            label: "Merge as 1?",
+            onClick: () => {
+              const current = get(listsStore).lists.find(
+                (l) => l.id === list.id,
+              );
+              if (!current) return;
+              const addedSet = new Set(addedIds);
+              const kept = current.items.filter((i) => !addedSet.has(i.id));
+              listsStore.upsertList(
+                {
+                  ...current,
+                  items: kept,
+                  updatedAt: new Date().toISOString(),
+                },
+                list.id,
+              );
+              listsService.addItem(mergedText, list.id, { position: "bottom" });
+              soundService.select();
+              showListStatus("Merged as 1 item", true, 2200);
+            },
+          }
+        : null,
+    );
   }
 
   function handlePortalClick(targetName) {
@@ -2466,26 +2425,6 @@
     }, 6000);
   }
 
-  async function copyRoomWords() {
-    const words = effectiveSyncPhrase;
-    if (!words) return;
-    const copied = await copyTextToClipboard(words).catch(() => false);
-    hapticService.selection();
-    if (copied) {
-      phraseCopied = true;
-      if (phraseCopiedTimer) clearTimeout(phraseCopiedTimer);
-      phraseCopiedTimer = setTimeout(() => {
-        phraseCopied = false;
-        phraseCopiedTimer = null;
-      }, 2000);
-      soundService.copySuccess({ force: true });
-      showListStatus(`Room words "${words}" copied`, true);
-    } else {
-      soundService.locked({ force: true });
-      showListStatus("Copy needs browser permission.");
-    }
-  }
-
   function requestMove(itemId) {
     if (performance.now() - lastTouchDragCommitTime < 320) return;
     movingItemId = movingItemId === itemId ? null : itemId;
@@ -2508,45 +2447,6 @@
         2600,
       );
     }
-  }
-
-  function sortItemsByAdded() {
-    const active = list.items.filter((i) => !i.checked);
-    const checkableIndices = [];
-    const checkablePool = [];
-    active.forEach((item, idx) => {
-      if (isCheckableItem(item)) {
-        checkableIndices.push(idx);
-        checkablePool.push({ item, index: idx });
-      }
-    });
-    if (checkablePool.length < 2) return;
-    // addedAt is epoch ms on items created since the stamp landed; older
-    // items fall back to their current index (tiny vs epoch), which sorts
-    // them first while preserving their relative order — correct, since
-    // they genuinely predate every stamped item.
-    const sortedPool = checkablePool
-      .sort(
-        (a, b) =>
-          (a.item.addedAt ?? a.index) - (b.item.addedAt ?? b.index) ||
-          a.index - b.index,
-      )
-      .map((entry) => entry.item);
-    if (sortNewestFirst) sortedPool.reverse();
-    const sorted = [...active];
-    checkableIndices.forEach((slotIdx, poolIdx) => {
-      sorted[slotIdx] = sortedPool[poolIdx];
-    });
-    const completed = list.items.filter((i) => i.checked);
-    listsService.reorderItems([...sorted, ...completed], list.id);
-    soundService.select();
-    hapticService.impact("light");
-    showListStatus(
-      sortNewestFirst ? "Newest first." : "Back in added order.",
-      true,
-      2200,
-    );
-    sortNewestFirst = !sortNewestFirst;
   }
 
   // One viewport canvas, not a second DOM burst inside the clipped card.
@@ -2898,47 +2798,6 @@
     }, 5500);
   }
 
-  function clearEntireList() {
-    if (!list.items.length) return;
-
-    hapticService.impact("medium");
-    if (list.items.length >= 3) {
-      soundService.clearSweep(list.items.length);
-      void celebrate(
-        "clear",
-        getConfettiOrigin({ currentTarget: listContainerNode }),
-      );
-    } else {
-      soundService.delete();
-    }
-
-    if (undoDeleteTimer) clearTimeout(undoDeleteTimer);
-
-    undoDelete = {
-      items: [...list.items],
-      listId: list.id,
-      type: "all",
-      count: list.items.length,
-      originalListItems: [...list.items],
-    };
-
-    listsStore.upsertList(
-      {
-        ...list,
-        items: [],
-        updatedAt: new Date().toISOString(),
-      },
-      list.id,
-    );
-
-    undoDeleteTimer = setTimeout(() => {
-      undoDelete = null;
-      undoDeleteTimer = null;
-    }, 5500);
-
-    manageTrayOpen = false;
-  }
-
   function deleteEntireList() {
     const nonLiveLists = allLists.filter(
       (l) => typeof l?.id !== "string" || !l.id.startsWith("live_"),
@@ -2979,7 +2838,7 @@
       undoDeleteTimer = null;
     }, 6500);
 
-    manageTrayOpen = false;
+    closeManageMenu();
   }
 
   function uncheckAllItems() {
@@ -3024,11 +2883,11 @@
       undoDeleteTimer = null;
     }, 5500);
 
-    manageTrayOpen = false;
+    closeManageMenu();
   }
 
   function duplicateCurrentList() {
-    if (!showListManagement || !manageTrayOpen) return;
+    if (!showListManagement) return;
     const baseName = list.name || "List";
     const duplicateName = `${baseName} copy`;
     const createResult = listsStore.addList(duplicateName);
@@ -3049,7 +2908,7 @@
     hapticService.selection();
     soundService.add?.({ force: true });
     showListStatus(`Duplicated "${baseName}"`, true);
-    manageTrayOpen = false;
+    closeManageMenu();
   }
 
   function restoreDeletedItem() {
@@ -3422,18 +3281,18 @@
      items. -->
 <section
   class="zl-card"
-  style={list.primaryColor ? `--zl-item-accent: ${list.primaryColor}` : ""}
+  style="--zl-item-accent: {list.primaryColor || '#62c9e8'}; --list-primary: {list.primaryColor || '#62c9e8'};"
   aria-labelledby="list-title-{list.id || 'active'}"
 >
   <span id="list-title-{list.id || 'active'}" class="zl-visually-hidden">
     {accessibleListName}
   </span>
   <div class="card-content">
-    <!-- List Header with Live Collaboration Toggle -->
+    <!-- Unified single-row header across new, local, and live/shared lists -->
     <div
       class="zl-list-header"
       class:is-sharing={isLive}
-      class:is-guest={!showListManagement}
+      class:is-menu-open={manageTrayOpen}
     >
       <div class="zl-list-header-main">
         {#if showListManagement && editingListName}
@@ -3462,16 +3321,9 @@
                     <span
                       class="zl-list-color-dot"
                       class:is-sole={isDefaultName}
-                      style="background: {list.primaryColor};"
+                      style="background: {list.primaryColor || '#62c9e8'};"
                       aria-hidden="true"
                     ></span>
-                    <!-- A blue dot next to the words "Blue List" is the same
-                         fact twice, so a factory-named list doesn't repeat
-                         itself. But showing NOTHING left no hint that the
-                         title is yours to write (Pablo, 2026-08-17) — so an
-                         unnamed list shows a waiting line with a cursor
-                         instead. No words: an instruction here would be the
-                         app telling you what to do. -->
                     {#if !isDefaultName}
                       <span class="zl-list-title">{list.name}</span>
                     {:else}
@@ -3483,82 +3335,16 @@
                 </button>
               </h2>
             {:else}
-              <!-- Guest view: no color dot — list color-coding is the
-                   owner's filing system, meaningless in a shared room -->
-              <h2 class="zl-list-title-inner">
-                <span class="zl-list-title">{list.name}</span>
-              </h2>
-            {/if}
-            {#if isLive}
-              <!-- The presence pill displays remote guests when in the room, or a clean live beacon -->
-              <div class="zl-live-header-pill">
-                {#if !showListManagement}
+              <h2 class="zl-list-title-heading">
+                <span class="zl-list-title-inner">
                   <span
-                    class="zl-guest-identity"
-                    title={`Sharing as ${localAvatar}`}
-                  >
-                    <img
-                      src={passportFace ||
-                        ($avatarLibraryVersion >= 0
-                          ? getAvatarImage(localAvatar)
-                          : "")}
-                      style="background-color: {getAvatarColor(localAvatar)}"
-                      alt=""
-                      aria-hidden="true"
-                    />
-                    <span class="zl-visually-hidden">Sharing as</span>
-                    <strong>{localAvatar}</strong>
-                  </span>
-                {/if}
-                <button
-                  type="button"
-                  class="zl-live-presence"
-                  on:click={tapHeart}
-                  title={remotePresence.length > 0
-                    ? `${remotePresence.length} here · send a heart`
-                    : "Shared list · send a heart"}
-                  aria-label={remotePresence.length > 0
-                    ? `Send a heart · ${remotePresence.length} ${remotePresence.length === 1 ? "person" : "people"} here`
-                    : "Send a heart to this shared list"}
-                >
-                  <span class="zl-live-presence-pulse" aria-hidden="true"
+                    class="zl-list-color-dot"
+                    style="background: {list.primaryColor || '#62c9e8'};"
+                    aria-hidden="true"
                   ></span>
-                  {#if remotePresence.length > 0}
-                    <div class="zl-presence-dots" aria-hidden="true">
-                      {#each remotePresence.slice(0, 3) as user (user.id)}
-                        <img
-                          class="zl-presence-dot"
-                          title={user.avatar}
-                          alt=""
-                          src={$avatarLibraryVersion >= 0
-                            ? getAvatarImage(user.avatar)
-                            : ""}
-                          style="background-color: {getAvatarColor(
-                            user.avatar,
-                          )}"
-                        />
-                      {/each}
-                    </div>
-                    {#if remotePresence.length > 3}
-                      <span class="zl-live-presence-count" aria-hidden="true"
-                        >+{remotePresence.length - 3}</span
-                      >
-                    {/if}
-                  {:else}
-                    <span class="zl-live-presence-label" aria-hidden="true"
-                      >Live</span
-                    >
-                  {/if}
-                  <span class="zl-presence-heart" aria-hidden="true">♥</span>
-                  {#each hearts as heart (heart.id)}
-                    <span
-                      class="zl-heart-bloom"
-                      style={`--bloom-colour: ${heart.colour}; --bloom-drift: ${heart.drift}px`}
-                      aria-hidden="true">♥</span
-                    >
-                  {/each}
-                </button>
-              </div>
+                  <span class="zl-list-title">{list.name}</span>
+                </span>
+              </h2>
             {/if}
           </div>
         {/if}
@@ -3566,12 +3352,94 @@
 
       {#if !editingListName}
         <div class="zl-list-actions">
+          {#if isLive}
+            <button
+              type="button"
+              class="zl-live-presence"
+              on:click={openShareLiveModal}
+              on:mouseleave={resetTip}
+              on:blur={resetTip}
+              data-tip="Live room & sharing"
+              aria-label={`Open live room · ${liveParticipantCount} ${liveParticipantCount === 1 ? "person" : "people"} here`}
+            >
+              <span class="zl-live-presence-pulse" aria-hidden="true"></span>
+              <span class="zl-presence-dots" aria-hidden="true">
+                {#if remotePresence.length > 0}
+                  {#each remotePresence.slice(0, 2) as user (user.id)}
+                    <img
+                      class="zl-presence-dot"
+                      alt=""
+                      src={$avatarLibraryVersion >= 0
+                        ? getAvatarImage(user.avatar)
+                        : ""}
+                      style="background-color: {getAvatarColor(user.avatar)}"
+                    />
+                  {/each}
+                {:else}
+                  <img
+                    class="zl-presence-dot"
+                    alt=""
+                    src={passportFace ||
+                      ($avatarLibraryVersion >= 0
+                        ? getAvatarImage(localAvatar)
+                        : "")}
+                    style="background-color: {getAvatarColor(localAvatar)}"
+                  />
+                {/if}
+              </span>
+              <span class="zl-live-presence-label">
+                Live{#if liveParticipantCount > 1}
+                  · {liveParticipantCount}{/if}
+              </span>
+              {#each hearts as heart (heart.id)}
+                <span
+                  class="zl-heart-bloom"
+                  style={`--bloom-colour: ${heart.colour}; --bloom-drift: ${heart.drift}px`}
+                  aria-hidden="true">♥</span
+                >
+              {/each}
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="zl-share-button"
+              on:click={openShareLiveModal}
+              on:mouseleave={resetTip}
+              on:blur={resetTip}
+              data-tip="Share this list"
+              aria-label={`Share ${list.name || "this list"}`}
+            >
+              <svg
+                class="zl-header-icon"
+                width="18"
+                height="18"
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+                <polyline points="16 6 12 2 8 6"></polyline>
+                <line x1="12" x2="12" y1="2" y2="15"></line>
+              </svg>
+            </button>
+          {/if}
+
           {#if checkableActiveItems.length >= 2}
             <button
               type="button"
               class="zl-shuffle-button zl-dice-button"
               class:is-rolling={diceRolling}
-              on:click={pickOneForMe}
+              on:click={(e) => {
+                dismissTip(e);
+                pickOneForMe();
+              }}
+              on:mouseleave={resetTip}
+              on:blur={resetTip}
               data-tip="Let fate pick one"
               aria-label={`Pick a random item from ${list.name || "this list"}`}
             >
@@ -3628,46 +3496,17 @@
             </button>
           {/if}
 
-          <button
-            type="button"
-            class="zl-share-button"
-            class:is-open={shareTrayOpen}
-            class:is-live={isLive}
-            on:click={toggleShareTray}
-            aria-expanded={shareTrayOpen}
-            data-tip={isLive ? "Live sharing options" : "Share this list"}
-            aria-label={`Share ${list.name || "this list"}`}
-          >
-            <svg
-              class="zl-header-icon"
-              width="18"
-              height="18"
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <path
-                d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
-              ></path>
-              <path
-                d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
-              ></path>
-            </svg>
-          </button>
-
-          <!-- Only appears when there is something to manage or order. -->
           {#if canManageList}
             <button
+              bind:this={manageButtonNode}
               type="button"
               class="zl-manage-button"
               class:is-open={manageTrayOpen}
               on:click={toggleManageTray}
+              on:mouseleave={resetTip}
+              on:blur={resetTip}
               aria-expanded={manageTrayOpen}
+              aria-haspopup="menu"
               data-tip="List options"
               aria-label={`List options for ${list.name || "this list"}`}
             >
@@ -3691,492 +3530,27 @@
       {/if}
     </div>
 
-    <!-- Getting a list in or out lives WITH the list, not in app Options —
-         these are things you do to this list, not preferences. Inline tray, not
-         a popover: .zl-card is overflow:clip and anything floating gets sliced. -->
-    {#if shareTrayOpen}
-      <div
-        class="zl-share-tray"
-        transition:slide={{ duration: 180, easing: cubicOut }}
-      >
-        {#if !isLive && listTags.length > 0}
-          <div
-            class="zl-share-filter"
-            role="group"
-            aria-label="Send only items tagged"
-          >
-            {#each listTags as tag (tag)}
-              <button
-                type="button"
-                class="zl-share-tag"
-                class:is-on={shareTagFilter === tag}
-                data-swipe-ignore="true"
-                style={`--tag-colour: ${tagColour(tag)}`}
-                aria-pressed={shareTagFilter === tag}
-                on:click={() => toggleShareTag(tag)}
-              >
-                #{tag}
-              </button>
-            {/each}
-            {#if shareTagFilter}
-              <span class="zl-share-filter-count">
-                {shareFilterCount}
-                {shareFilterCount === 1 ? "item" : "items"}
-              </span>
-            {/if}
-          </div>
-        {/if}
-
-        {#if isLive}
-          <!-- Unified Live Ticket: 4-word room code + collaborator chip + 1-tap Copy Link / Share / QR -->
-          <div class="zl-live-ticket">
-            <div class="zl-live-ticket-head">
-              {#if effectiveSyncPhrase}
-                <button
-                  type="button"
-                  class="zl-live-words-btn"
-                  on:click={copyRoomWords}
-                  title="Tap to copy 4-word room code"
-                >
-                  <span class="zl-live-words-dot" aria-hidden="true"></span>
-                  <code>{effectiveSyncPhrase}</code>
-                  {#if phraseCopied}
-                    <span class="zl-live-words-copied" aria-hidden="true"
-                      >✓</span
-                    >
-                  {:else}
-                    <svg
-                      class="zl-live-words-icon"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.4"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                      <path
-                        d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
-                      />
-                    </svg>
-                  {/if}
-                </button>
-              {:else}
-                <span class="zl-live-words-fallback">
-                  <span class="zl-live-words-dot" aria-hidden="true"></span>
-                  <span>Live room open</span>
-                </span>
-              {/if}
-
-              {#if editingCollaboratorName}
-                <input
-                  bind:this={collaboratorInputNode}
-                  bind:value={collaboratorNameDraft}
-                  type="text"
-                  maxlength="36"
-                  autocomplete="off"
-                  class="zl-collab-name-input"
-                  aria-label="Collaborator display name"
-                  on:blur={commitCollaboratorName}
-                  on:keydown={handleCollaboratorKeyDown}
-                />
-              {:else}
-                <button
-                  type="button"
-                  class="zl-collab-chip"
-                  on:click={startEditingCollaboratorName}
-                  title="Tap to rename your live display name"
-                  aria-label={`Sharing as ${localAvatar}. Tap to rename.`}
-                >
-                  <img
-                    src={passportFace ||
-                      ($avatarLibraryVersion >= 0
-                        ? getAvatarImage(localAvatar)
-                        : "")}
-                    style="background-color: {getAvatarColor(localAvatar)}"
-                    alt=""
-                    aria-hidden="true"
-                  />
-                  <span class="zl-collab-chip-name">{localAvatar}</span>
-                  <svg
-                    class="zl-collab-chip-edit"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 20h9" />
-                    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                  </svg>
-                </button>
-              {/if}
-            </div>
-
-            <div
-              class="zl-live-ticket-actions"
-              role="group"
-              aria-label="Share live list"
-            >
-              <button
-                type="button"
-                class="zl-share-option zl-share-live zl-share-copy-main"
-                class:is-copied={linkCopied}
-                on:click={copyShareUrl}
-                title="Copy live join URL"
-              >
-                {#if linkCopied}
-                  <span aria-hidden="true">✓</span>
-                  <span>Link Copied</span>
-                {:else}
-                  <svg
-                    class="zl-pill-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
-                    />
-                    <path
-                      d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
-                    />
-                  </svg>
-                  <span>Copy Link</span>
-                {/if}
-              </button>
-
-              <button
-                type="button"
-                class="zl-share-option"
-                on:click={() => handleShareLiveList()}
-                title="Send live link via Share Sheet"
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
-                  <polyline points="16 6 12 2 8 6" />
-                  <line x1="12" x2="12" y1="2" y2="15" />
-                </svg>
-                <span>Share</span>
-              </button>
-
-              <button
-                type="button"
-                class="zl-share-option zl-share-icon-btn"
-                title="Show QR code for live room"
-                aria-label="Show QR code"
-                on:click={qrThisList}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="3" width="7" height="7" rx="1" />
-                  <rect x="14" y="3" width="7" height="7" rx="1" />
-                  <rect x="3" y="14" width="7" height="7" rx="1" />
-                  <path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3" />
-                </svg>
-              </button>
-            </div>
-          </div>
-
-          <div class="zl-share-meta-row">
-            <button
-              type="button"
-              class="zl-share-option zl-share-meta-btn"
-              class:is-copied={textCopied}
-              title="Copy plain-text checklist"
-              on:click={copyListText}
-            >
-              {#if textCopied}
-                <span aria-hidden="true">✓</span>
-                <span>Copied Text</span>
-              {:else}
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path
-                    d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
-                  />
-                </svg>
-                <span>Copy Text</span>
-              {/if}
-            </button>
-
-            {#if showListManagement}
-              <button
-                type="button"
-                class="zl-share-option zl-share-stop zl-share-meta-btn"
-                on:click={handleStopLive}
-                title="End live sharing for this list"
-                aria-label="End live sharing for this list"
-              >
-                <span>End Live</span>
-              </button>
-            {/if}
-          </div>
-        {:else}
-          <!-- Not Live: compact 2-row Share layout (Start Live + QR, then Copy Link + Copy Text) -->
-          <div class="zl-share-primary-row">
-            {#if liveFeatureAvailable}
-              <button
-                type="button"
-                class="zl-share-option zl-share-live zl-share-start-btn"
-                disabled={isMakingLive}
-                aria-busy={isMakingLive}
-                title="Start a live room everyone can edit together"
-                on:click={handleMakeLive}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="2.5" fill="currentColor" />
-                  <path d="M16.24 7.76a6 6 0 0 1 0 8.49" />
-                  <path d="M7.76 16.24a6 6 0 0 1 0-8.49" />
-                </svg>
-                <span>{isMakingLive ? "Starting..." : "Start Live List"}</span>
-              </button>
-            {/if}
-
-            <button
-              type="button"
-              class="zl-share-option {liveFeatureAvailable
-                ? 'zl-share-icon-btn'
-                : 'zl-share-start-btn'}"
-              title="Show QR code for this list"
-              aria-label="Show QR code for this list"
-              on:click={qrThisList}
-            >
-              <svg
-                class="zl-pill-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="3" y="3" width="7" height="7" rx="1" />
-                <rect x="14" y="3" width="7" height="7" rx="1" />
-                <rect x="3" y="14" width="7" height="7" rx="1" />
-                <path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3" />
-              </svg>
-              {#if !liveFeatureAvailable}
-                <span>QR Code</span>
-              {/if}
-            </button>
-          </div>
-
-          <div
-            class="zl-share-secondary"
-            role="group"
-            aria-label="Copy link or checklist text"
-          >
-            <button
-              type="button"
-              class="zl-share-option"
-              class:is-copied={linkCopied}
-              title="Copy a snapshot link to this list"
-              on:click={copyShareUrl}
-            >
-              {#if linkCopied}
-                <span aria-hidden="true">✓</span>
-                <span>Link Copied</span>
-              {:else}
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
-                  />
-                  <path
-                    d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
-                  />
-                </svg>
-                <span>Copy Link</span>
-              {/if}
-            </button>
-
-            <button
-              type="button"
-              class="zl-share-option"
-              class:is-copied={textCopied}
-              title="Copy plain-text checklist"
-              on:click={copyListText}
-            >
-              {#if textCopied}
-                <span aria-hidden="true">✓</span>
-                <span>Copied Text</span>
-              {:else}
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path
-                    d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
-                  />
-                </svg>
-                <span>Copy Text</span>
-              {/if}
-            </button>
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    <!-- Actions affect this list rather than sending it: 3 visually distinct tiers -->
+    <!-- Compact floating overflow popover (Top Layer via popover="manual" so
+         .zl-card overflow:clip and carousel transforms can never clip it). -->
     {#if manageTrayOpen && canManageList}
       <div
-        class="zl-manage-tray"
-        role="group"
-        aria-label="Manage this list"
-        transition:slide={{ duration: 180, easing: cubicOut }}
+        bind:this={managePopoverNode}
+        popover="manual"
+        class="zl-overflow-popover"
+        role="menu"
+        aria-label={`Options for ${list.name || "this list"}`}
+        style="top: {manageMenuPos.top}px; right: {manageMenuPos.right}px;"
+        transition:fade={{ duration: 130 }}
       >
         {#if checkableActiveItems.length >= 2}
-          <div class="zl-order-capsule" role="group" aria-label="Order items">
-            {#if activeItems.length >= 3}
-              <button
-                type="button"
-                class="zl-order-seg"
-                on:click={tidyActiveItems}
-                disabled={isTidying}
-                aria-busy={isTidying}
-                title="Group and order items thoughtfully"
-                aria-label={`Tidy the items in ${list.name || "this list"}`}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <line x1="4" y1="6" x2="20" y2="6" />
-                  <line x1="4" y1="12" x2="15" y2="12" />
-                  <line x1="4" y1="18" x2="10" y2="18" />
-                </svg>
-                <span>{isTidying ? "Tidying..." : "Tidy"}</span>
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="zl-order-seg"
-              on:click={shuffleActiveItems}
-              title="Shuffle unchecked items"
-              aria-label={`Shuffle the items in ${list.name || "this list"}`}
-            >
-              <svg
-                class="zl-pill-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M16 3h5v5"></path>
-                <path d="M4 20 21 3"></path>
-                <path d="M21 16v5h-5"></path>
-                <path d="M15 15l6 6"></path>
-                <path d="M4 4l5 5"></path>
-              </svg>
-              <span>Shuffle</span>
-            </button>
-            <button
-              type="button"
-              class="zl-order-seg"
-              class:is-active={sortNewestFirst}
-              on:click={sortItemsByAdded}
-              title={sortNewestFirst
-                ? "Sort newest added first"
-                : "Sort oldest added first"}
-              aria-label={`Sort ${list.name || "this list"} ${
-                sortNewestFirst ? "newest first" : "oldest first"
-              }`}
-            >
-              <svg
-                class="zl-pill-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m3 16 4 4 4-4"></path>
-                <path d="M7 20V4"></path>
-                <path d="m21 8-4-4-4 4"></path>
-                <path d="M17 4v16"></path>
-              </svg>
-              <span>{sortNewestFirst ? "Newest" : "Oldest"}</span>
-            </button>
-          </div>
-        {/if}
-
-        <div class="zl-manage-tools-row">
           <button
             type="button"
-            class="zl-share-option"
-            class:is-active={shareInputMode === "paste"}
-            on:click={toggleShareInput}
-            aria-expanded={shareInputMode === "paste"}
+            role="menuitem"
+            class="zl-overflow-item"
+            on:click={() => {
+              shuffleActiveItems();
+              closeManageMenu();
+            }}
           >
             <svg
               class="zl-pill-icon"
@@ -4188,176 +3562,128 @@
               stroke-linejoin="round"
               aria-hidden="true"
             >
-              <path
-                d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"
-              />
-              <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+              <path d="M16 3h5v5"></path>
+              <path d="M4 20 21 3"></path>
+              <path d="M21 16v5h-5"></path>
+              <path d="M15 15l6 6"></path>
+              <path d="M4 4l5 5"></path>
             </svg>
-            <span>Paste Items</span>
+            <span>Shuffle</span>
           </button>
-
-          {#if showListManagement}
-            <button
-              type="button"
-              class="zl-share-option"
-              title="Clone this list and all its items"
-              aria-label="Duplicate list"
-              on:click={duplicateCurrentList}
-            >
-              <svg
-                class="zl-pill-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="8" y="8" width="13" height="13" rx="2" />
-                <path
-                  d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"
-                />
-              </svg>
-              <span>Duplicate</span>
-            </button>
-          {/if}
-        </div>
-
-        {#if shareInputMode === "paste"}
-          <div class="zl-share-paste">
-            <textarea
-              bind:value={pasteText}
-              rows="3"
-              placeholder="Paste anything: a recipe, email, message, or checklist..."
-              aria-label="Paste a list, recipe, or text"
-              disabled={isMagicParsing}
-            ></textarea>
-            <div class="zl-paste-actions">
-              <button
-                type="button"
-                class="zl-share-option zl-share-magic"
-                disabled={!pasteText.trim() || isMagicParsing}
-                on:click={magicAiPaste}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <line x1="8" y1="6" x2="20" y2="6" />
-                  <line x1="8" y1="12" x2="20" y2="12" />
-                  <line x1="8" y1="18" x2="14" y2="18" />
-                  <circle cx="4" cy="6" r="1" />
-                  <circle cx="4" cy="12" r="1" />
-                  <path d="M18 15v6" />
-                  <path d="M15 18h6" />
-                </svg>
-                <span
-                  >{isMagicParsing ? "Splitting..." : "Split Into Items"}</span
-                >
-              </button>
-              <button
-                type="button"
-                class="zl-share-option"
-                disabled={!pasteText.trim() || isMagicParsing}
-                on:click={pasteItemsIn}
-              >
-                <span>Add Lines</span>
-              </button>
-            </div>
-          </div>
         {/if}
 
-        {#if (!$listPreferences.showChecked && list.items.some((item) => item.checked)) || list.items.length > 0 || canDeleteList}
-          <div
-            class="zl-manage-cleanup-row"
-            role="group"
-            aria-label="Clean up list"
+        <button
+          type="button"
+          role="menuitem"
+          class="zl-overflow-item"
+          on:click={openPasteListModal}
+        >
+          <svg
+            class="zl-pill-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
           >
-            {#if !$listPreferences.showChecked && list.items.some((item) => item.checked)}
-              <button
-                type="button"
-                class="zl-share-option zl-cleanup-btn"
-                on:click={() => {
-                  clearDoneItems();
-                  manageTrayOpen = false;
-                }}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-                <span>Clear Checked</span>
-              </button>
-            {/if}
+            <path
+              d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"
+            />
+            <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+          </svg>
+          <span>Paste list</span>
+        </button>
 
-            {#if list.items.length > 0}
-              <button
-                type="button"
-                class="zl-share-option zl-share-clear zl-cleanup-btn"
-                title="Wipe all items from this list"
-                aria-label="Empty this list"
-                on:click={clearEntireList}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M20 20H7L3 16c-.8-.8-.8-2 0-2.8L13.8 2.4c.8-.8 2-.8 2.8 0L21.6 7.4c.8.8.8 2 0 2.8L11 20"
-                  />
-                  <path d="m6 11 7 7" />
-                </svg>
-                <span>Empty</span>
-              </button>
-            {/if}
+        {#if list.items.length > 0}
+          <button
+            type="button"
+            role="menuitem"
+            class="zl-overflow-item"
+            on:click={() => {
+              void copyListText();
+              closeManageMenu();
+            }}
+          >
+            <svg
+              class="zl-pill-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path
+                d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
+              />
+            </svg>
+            <span>Copy text</span>
+          </button>
+        {/if}
 
-            {#if canDeleteList}
-              <button
-                type="button"
-                class="zl-share-option zl-share-delete-list zl-cleanup-btn"
-                title="Delete this list"
-                aria-label="Delete this list"
-                on:click={deleteEntireList}
-              >
-                <svg
-                  class="zl-pill-icon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 6h18" />
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-                  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                </svg>
-                <span>Delete</span>
-              </button>
-            {/if}
-          </div>
+        {#if showListManagement}
+          <button
+            type="button"
+            role="menuitem"
+            class="zl-overflow-item"
+            on:click={duplicateCurrentList}
+          >
+            <svg
+              class="zl-pill-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="8" y="8" width="13" height="13" rx="2" />
+              <path
+                d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"
+              />
+            </svg>
+            <span>Duplicate</span>
+          </button>
+        {/if}
+
+        {#if canDeleteList}
+          <div class="zl-overflow-divider" role="separator"></div>
+          <button
+            type="button"
+            role="menuitem"
+            class="zl-overflow-item is-destructive"
+            class:is-armed={confirmDeleteArmed}
+            on:click={() => {
+              if (!confirmDeleteArmed) {
+                confirmDeleteArmed = true;
+                soundService.select();
+                hapticService.selection();
+                return;
+              }
+              deleteEntireList();
+            }}
+          >
+            <svg
+              class="zl-pill-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 6h18" />
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+              <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+            </svg>
+            <span>{confirmDeleteArmed ? "Tap to delete" : "Delete list"}</span>
+          </button>
         {/if}
       </div>
     {/if}
@@ -4647,6 +3973,7 @@
                   onDraftKeyDown={handleDraftItemKeyDown}
                   onTyping={handleDraftTyping}
                   onCancelDraft={cancelDraftItem}
+                  onDraftPaste={handleDraftPaste}
                   {suggestedTags}
                   {moveTargets}
                 />
@@ -4713,6 +4040,7 @@
               onDraftKeyDown={handleDraftItemKeyDown}
               onTyping={handleDraftTyping}
               onCancelDraft={cancelDraftItem}
+              onDraftPaste={handleDraftPaste}
               {suggestedTags}
               {moveTargets}
             />

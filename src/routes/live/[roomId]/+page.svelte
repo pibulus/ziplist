@@ -17,7 +17,10 @@
   import SingleList from "$lib/components/list/SingleList.svelte";
   import BrandMark from "$lib/components/ui/BrandMark.svelte";
   import RecordButtonWithTimer from "$lib/components/mainPage/audio-transcript/RecordButtonWithTimer.svelte";
-  import { QrShareModal } from "$lib/components/mainPage/modals";
+  import {
+    ShareLiveModal,
+    PasteListModal,
+  } from "$lib/components/mainPage/modals";
   import { modalService } from "$lib/services/modals/modalService";
   import { soundService } from "$lib/services/infrastructure";
   import { audioRecorderService } from "$lib/services/audio/audioRecorderService";
@@ -40,14 +43,14 @@
   let avatar = "";
   let keepError = "";
   let linkSaved = false;
-  let showQr = false;
-  let qrModalProps = {
-    shareUrl: "",
-    title: "Shared list",
-    subtitle: "Scan with any phone camera to join in real time",
-    syncPhrase: "",
-    isLive: true,
-  };
+  let passcodeAttempt = "";
+  let passcodeSubmitting = false;
+  let passcodeError = "";
+  let showShareModal = false;
+  let shareModalProps = {};
+  let showPasteModal = false;
+  let pasteModalProps = {};
+  let pasteModalRef = null;
   const arrivalDuration = () =>
     typeof window !== "undefined" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -71,65 +74,93 @@
     }
   }
 
-  function handleOpenQr(event) {
-    const detail = event?.detail || {};
-    qrModalProps = {
+  function handleOpenShare(event) {
+    shareModalProps = {
+      ...(event?.detail || {}),
       shareUrl:
-        detail.shareUrl ||
+        event?.detail?.shareUrl ||
         (typeof window !== "undefined" ? window.location.href : ""),
-      title: detail.title || "Shared list",
-      subtitle:
-        detail.subtitle || "Scan with any phone camera to join in real time",
-      syncPhrase: detail.syncPhrase || "",
       isLive: true,
+      canEndLive: !isGuest,
     };
-    showQr = true;
+    showShareModal = true;
     setTimeout(() => {
       soundService.open();
-      modalService.openModal("qr_modal");
+      modalService.openModal("share_live_modal");
     }, 10);
   }
 
-  function handleCloseQr() {
+  function handleCloseShare() {
     soundService.close();
     modalService.closeModal();
-    showQr = false;
+    showShareModal = false;
+  }
+
+  function handleOpenPaste(event) {
+    pasteModalProps = { ...(event?.detail || {}) };
+    showPasteModal = true;
+    setTimeout(() => {
+      soundService.open();
+      modalService.openModal("paste_list_modal");
+      pasteModalRef?.focusTextarea?.();
+    }, 10);
+  }
+
+  function handleClosePaste() {
+    soundService.close();
+    modalService.closeModal();
+    showPasteModal = false;
+  }
+
+  async function joinRoom(pwd = null) {
+    const owned = get(listsStore).lists.find((l) => l.liveRoomId === roomId);
+    listId = owned?.id ?? `live_${roomId}`;
+
+    await connectToLive(listId, roomId, pwd);
+
+    isLoading = false;
+    error = null;
+    errorCode = null;
+    passcodeError = "";
+
+    listsStore.setActiveList(listId);
+    if (listId.startsWith("live_") && !pwd) {
+      const shared = get(listsStore).lists.find((list) => list.id === listId);
+      linkSaved = rememberSharedList({
+        roomId,
+        name: shared?.name,
+        color: shared?.primaryColor,
+      });
+    }
+    firstVisitService.markIntroAsSeen();
+  }
+
+  async function handlePasscodeSubmit() {
+    const clean = passcodeAttempt.trim();
+    if (!clean || passcodeSubmitting) return;
+    passcodeSubmitting = true;
+    passcodeError = "";
+    try {
+      await joinRoom(clean);
+    } catch (err) {
+      errorCode = err.code || "wrong_password";
+      passcodeError =
+        err.code === "wrong_password"
+          ? "That passcode didn't match. Try again."
+          : err.message || "Could not join just now.";
+      soundService.locked();
+    } finally {
+      passcodeSubmitting = false;
+    }
   }
 
   onMount(async () => {
     avatar = getOrCreateAvatar();
-    window.addEventListener("ziplist-open-qr", handleOpenQr);
+    window.addEventListener("ziplist-open-share", handleOpenShare);
+    window.addEventListener("ziplist-open-paste", handleOpenPaste);
 
     try {
-      // If a local list ALREADY owns this room, bind to it. Minting
-      // `live_<roomId>` unconditionally meant opening your own share link — to
-      // check it worked, or because someone bounced it back — created a SECOND
-      // card for the same room. The two then fought: local-change sync is keyed
-      // per listId, so a remote update applied to the clone fired the original's
-      // subscription, which isn't suppressed, so it pushed its whole snapshot
-      // back into the same room. Whole-snapshot last-write-wins, forever.
-      const owned = get(listsStore).lists.find((l) => l.liveRoomId === roomId);
-      listId = owned?.id ?? `live_${roomId}`;
-
-      // Connect to the live room
-      await connectToLive(listId, roomId, password);
-
-      isLoading = false;
-
-      // After connection, set this as the active list
-      // The list data will be populated by the onInit callback in liveListsService
-      listsStore.setActiveList(listId);
-      if (listId.startsWith("live_") && !password) {
-        const shared = get(listsStore).lists.find((list) => list.id === listId);
-        linkSaved = rememberSharedList({
-          roomId,
-          name: shared?.name,
-          color: shared?.primaryColor,
-        });
-      }
-      // Joining a list IS the first use. Returning home should land in the
-      // app, not behind the first-visit pitch modal.
-      firstVisitService.markIntroAsSeen();
+      await joinRoom(password);
     } catch (err) {
       errorCode = err.code || null;
       if (errorCode === "room_expired" || errorCode === "room_not_found") {
@@ -137,7 +168,7 @@
       }
       if (errorCode === "room_expired") {
         console.info("Live list room has expired:", roomId);
-      } else {
+      } else if (errorCode !== "wrong_password") {
         console.error("Failed to join live list:", err);
       }
       error = err.message || "That live link needs one more try.";
@@ -148,7 +179,8 @@
   onDestroy(() => {
     audioRecorderService.teardown();
     if (typeof window !== "undefined") {
-      window.removeEventListener("ziplist-open-qr", handleOpenQr);
+      window.removeEventListener("ziplist-open-share", handleOpenShare);
+      window.removeEventListener("ziplist-open-paste", handleOpenPaste);
     }
     if (listId) {
       // Leaving a room you were visiting shouldn't leave a list behind.
@@ -200,6 +232,37 @@
       <h2>Opening shared list...</h2>
       <p>Connected as <strong>{avatar}</strong></p>
     </div>
+  {:else if errorCode === "wrong_password"}
+    <div class="live-brand-row">
+      <BrandMark />
+    </div>
+    <form
+      class="passcode-card"
+      on:submit|preventDefault={handlePasscodeSubmit}
+      in:fly={{ y: 16 }}
+    >
+      <h2>Passcode needed</h2>
+      <p>Enter the room passcode to join this shared list.</p>
+      <input
+        type="text"
+        bind:value={passcodeAttempt}
+        placeholder="Room passcode..."
+        autocomplete="off"
+        aria-label="Room passcode"
+        class="passcode-field"
+        disabled={passcodeSubmitting}
+      />
+      {#if passcodeError}
+        <p class="passcode-error" role="alert">{passcodeError}</p>
+      {/if}
+      <button
+        type="submit"
+        class="btn-primary passcode-submit"
+        disabled={!passcodeAttempt.trim() || passcodeSubmitting}
+      >
+        {passcodeSubmitting ? "Joining..." : "Join list"}
+      </button>
+    </form>
   {:else if error}
     <div class="live-brand-row">
       <BrandMark />
@@ -276,11 +339,20 @@
   {/if}
 </div>
 
-{#if showQr}
-  <QrShareModal
-    closeModal={handleCloseQr}
-    on:close={handleCloseQr}
-    {...qrModalProps}
+{#if showShareModal}
+  <ShareLiveModal
+    closeModal={handleCloseShare}
+    on:close={handleCloseShare}
+    {...shareModalProps}
+  />
+{/if}
+
+{#if showPasteModal}
+  <PasteListModal
+    bind:this={pasteModalRef}
+    closeModal={handleClosePaste}
+    on:close={handleClosePaste}
+    {...pasteModalProps}
   />
 {/if}
 
@@ -548,6 +620,62 @@
     position: absolute;
     white-space: nowrap;
     width: 1px;
+  }
+
+  .passcode-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+    width: min(100%, 24rem);
+    margin: 2rem auto;
+    padding: 1.5rem;
+    border: 2px solid #1e1714;
+    border-radius: 1.5rem;
+    background: #fffef7;
+    box-shadow: 4px 4px 0 #1e1714;
+    text-align: center;
+  }
+
+  .passcode-card h2 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 900;
+    color: #1e1714;
+  }
+
+  .passcode-card p {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #5c514a;
+  }
+
+  .passcode-field {
+    width: 100%;
+    min-height: 46px;
+    padding: 0.55rem 0.9rem;
+    border: 2px solid #1e1714 !important;
+    border-radius: 0.875rem;
+    background: #fbf1e4 !important;
+    color: #1e1714;
+    font-family: "Space Mono", monospace;
+    font-size: 0.95rem;
+    font-weight: 800;
+    text-align: center;
+    box-shadow: 2px 2px 0 #1e1714 !important;
+    outline: none !important;
+  }
+
+  .passcode-error {
+    color: #8f3a28 !important;
+    font-weight: 800 !important;
+  }
+
+  .passcode-submit {
+    width: 100%;
+    border: 2px solid #1e1714;
+    box-shadow: 2.5px 2.5px 0 #1e1714;
   }
 
   @media (max-width: 480px) {

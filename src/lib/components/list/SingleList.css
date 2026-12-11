@@ -292,19 +292,22 @@
   flex-shrink: 0;
   width: 15px;
   height: 15px;
-  transition:
-    width 0.2s ease,
-    height 0.2s ease;
-}
-
-/* On a default-named list the dot carries the header alone, so it stops being
-   a small marker next to words and becomes the thing itself. */
-.zl-list-color-dot.is-sole {
-  width: 20px;
-  height: 20px;
   border-radius: 50%;
   display: inline-block;
-  border: 2px solid rgba(30, 23, 20, 0.8);
+  border: 2px solid #1e1714;
+  transition:
+    width 0.2s ease,
+    height 0.2s ease,
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* On a default-named list the dot carries the header alone, slightly larger. */
+.zl-list-color-dot.is-sole {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  display: inline-block;
+  border: 2px solid #1e1714;
   box-shadow: 0 2px 6px rgba(30, 23, 20, 0.12);
 }
 
@@ -491,101 +494,7 @@
   outline: none;
 }
 
-.zl-live-header-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  position: relative;
-}
-
-/* A guest's list name gets the full first line. Identity and the quieter
-   presence control share the second line without competing with that name. */
-.zl-list-header.is-guest {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 0.3rem;
-  row-gap: 0.15rem;
-}
-
-.zl-list-header.is-guest .zl-list-header-main,
-.zl-list-header.is-guest .zl-list-title-row {
-  display: contents;
-}
-
-.zl-list-header.is-guest .zl-list-title-inner {
-  grid-column: 1 / -1;
-  width: 100%;
-}
-
-.zl-list-header.is-guest .zl-live-header-pill {
-  grid-column: 1;
-  width: 100%;
-  justify-content: space-between;
-  min-width: 0;
-}
-
-.zl-list-header.is-guest .zl-list-actions {
-  grid-column: 2;
-  width: auto;
-}
-
-.zl-guest-identity {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  min-width: 0;
-  color: var(--zl-text-color-secondary, #685b51);
-  font-size: 0.7rem;
-  white-space: nowrap;
-}
-
-.zl-guest-identity img {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  border-radius: 50%;
-  background: #fbf1e4;
-  filter: saturate(0.65);
-}
-
-.zl-guest-identity strong {
-  font-weight: 800;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* The QR button's styles left with the button: it was a second caller of
-   qrThisList, duplicating the share tray's QR pill.
-
-   Stop-live now keeps only what makes it READ as destructive — everything
-   structural (44px target, 12px radius, transparent, opacity .72) comes from
-   the ghost-icon group above, which is the "one quiet action language" this
-   file declares. It had been the single filled, bordered, shadowed control in
-   the row, with an emoji glyph inside it as a second rendering system on top.
-   Its old hover also spun an X by 90 degrees, which lands on an identical X. */
-.zl-live-stop-btn {
-  color: var(--zl-caution-ink, #8f3a28);
-}
-
-.zl-live-stop-btn:hover,
-.zl-live-stop-btn:focus-visible {
-  opacity: 1;
-  background: color-mix(
-    in srgb,
-    var(--zl-caution-color, #ff8a7a) 18%,
-    transparent
-  );
-}
-
-.zl-live-stop-btn:active {
-  transform: scale(0.94);
-}
-
-/* Live presence: a soft pill that says "live" warmly (never alarming red).
-   No text label — the pulse says "syncing now," the faces say who's here.
-   A count only appears when the stack overflows past 4. */
+/* Live presence: single-row clickable pill merging live status + share modal trigger. */
 .zl-live-presence {
   align-items: center;
   display: inline-flex;
@@ -594,22 +503,40 @@
   font-size: 0.72rem;
   font-weight: 800;
   gap: 0.35rem;
-  height: 34px;
-  min-height: 34px;
+  height: 36px;
+  min-height: 36px;
   line-height: 1;
-  color: var(--zl-text-color-secondary, #4a3f38);
-  padding: 0 0.55rem;
+  color: #1e1714;
+  padding: 0 0.65rem 0 0.5rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--zl-item-accent, #ffb000) 10%, #fbf1e4);
-  border: 1.5px solid
-    color-mix(
-      in srgb,
-      var(--zl-item-accent, #ffb000) 32%,
-      rgba(30, 23, 20, 0.2)
-    );
+  background: color-mix(in srgb, var(--zl-item-accent, #62c9e8) 26%, #fffef7);
+  border: 2px solid #1e1714;
+  box-shadow: 1.5px 1.5px 0 #1e1714;
   position: relative;
   cursor: pointer;
-  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+  white-space: nowrap;
+  transition:
+    transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.zl-live-presence:hover,
+.zl-live-presence:focus-visible {
+  background: color-mix(in srgb, var(--zl-item-accent, #62c9e8) 38%, #fffef7);
+  transform: translateY(-1px);
+  box-shadow: 2.5px 2.5px 0 #1e1714;
+  outline: none;
+}
+
+.zl-live-presence:active {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+.zl-live-presence-label {
+  white-space: nowrap;
+  color: #1e1714;
 }
 
 .zl-live-presence-pulse {
@@ -666,14 +593,12 @@
 }
 
 .zl-presence-dot {
-  /* Faces stay recognisable without becoming the loudest thing in the header. */
-  border: 1px solid var(--zl-item-bg, #fffef7);
+  border: 1.5px solid #1e1714;
   border-radius: 50%;
-  height: 25px;
-  margin-left: -7px;
-  width: 25px;
+  height: 22px;
+  margin-left: -6px;
+  width: 22px;
   display: inline-block;
-  filter: saturate(0.65);
   animation: swatch-pop 0.42s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;
 }
 
@@ -715,11 +640,12 @@
 .zl-item.fate-picked {
   background: color-mix(
     in srgb,
-    var(--zl-cta-color, #ffb000) 20%,
-    var(--zl-item-bg, #fffef7)
+    var(--zl-item-accent, var(--zl-vibe-control-bg, #ffb000)) 34%,
+    #fffef7
   );
+  border-color: #1e1714;
   box-shadow:
-    inset 0 0 0 2px #1e1714,
+    inset 0 0 0 1px #1e1714,
     3px 3px 0 #1e1714;
   animation: zl-fate-spotlight 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -847,24 +773,26 @@
 
 .zl-add-item-button {
   width: 100%;
-  min-height: 52px;
+  min-height: 64px;
+  padding: 0.85rem;
   border: 2px dashed
     color-mix(
       in srgb,
       var(--zl-item-accent, #ffb000) 55%,
       rgba(30, 23, 20, 0.35)
     );
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--zl-item-accent, #ffb000) 8%, #fffdf5);
-  color: var(--zl-text-color-primary);
+  border-radius: var(--zl-item-border-radius, 20px);
+  background: color-mix(in srgb, var(--zl-item-accent, #ffb000) 8%, #fffef7);
+  color: var(--zl-text-color-primary, #1e1714);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
   font-family: "Space Mono", monospace;
-  font-size: 0.92rem;
+  font-size: 1.05rem;
   font-weight: 800;
+  line-height: 1.35;
   letter-spacing: 0;
   transition:
     transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
@@ -1626,17 +1554,20 @@
 }
 
 /* Typing happens IN the row — the input wears the item text's exact
-   clothes (font, size, weight) with no box of its own. */
+   clothes (font, size, weight, line-height) with zero inner box or focus ring.
+   High specificity intentionally overrides @tailwindcss/forms [type="text"] rules. */
+input.zl-edit-input[type="text"],
 .zl-edit-input {
   font-family: "Space Mono", monospace;
   font-weight: 800;
-  border: 0;
-  background: transparent;
+  border: 0 !important;
+  background: transparent !important;
   border-radius: 0;
-  padding: 0.5rem 0.25rem;
-  outline: none;
+  padding: 0.3rem 0.25rem !important;
+  outline: none !important;
+  box-shadow: none !important;
   color: var(--zl-text-color-primary, #1e1714);
-  caret-color: var(--zl-primary-color, #ffb000);
+  caret-color: var(--zl-vibe-caret, var(--zl-primary-color, #ffb000));
   width: 100%;
   font-size: 1.05rem;
   letter-spacing: 0;
@@ -1648,18 +1579,17 @@
   top: 0;
   left: 0;
   height: 100%;
+  appearance: none;
 }
 
-.zl-edit-input:focus:not(:focus-visible) {
-  outline: none;
-  border: 0;
-  box-shadow: none;
-}
-
+input.zl-edit-input[type="text"]:focus,
+input.zl-edit-input[type="text"]:focus-visible,
+.zl-edit-input:focus,
 .zl-edit-input:focus-visible {
-  outline: 2px solid var(--zl-accent-color, #1e1714);
-  outline-offset: 2px;
-  border-radius: 6px;
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
 }
 
 /* The edit input is absolutely positioned, so while editing the row has no
@@ -1673,14 +1603,34 @@
 }
 
 .zl-edit-input::placeholder {
-  color: var(--zl-text-color-disabled, #aaaaaa);
-  opacity: 0.8;
+  font-family: "Space Mono", monospace;
+  font-size: inherit;
+  font-weight: 800;
+  line-height: inherit;
+  color: var(--zl-text-color-disabled, #7d7269);
+  opacity: 0.78;
 }
 
-.zl-draft-item {
-  border-style: dashed;
-  border-left-style: solid;
+/* Active composer & inline-editing row: identical height/anatomy to a standard
+   checklist item, anchored clearly on crisp paper with a solid 2px border and
+   hard 2px offset shadow (no box-inside-a-box, no dashed outer frame). */
+.zl-item.editing,
+.zl-item.zl-draft-item {
+  background: #fffef7;
+  border: 2px solid #1e1714;
+  border-left: 5px solid var(--zl-item-accent, #ffb000);
+  box-shadow: 2px 2px 0 #1e1714;
+  transform: none;
   cursor: default;
+}
+
+.zl-item.editing:hover,
+.zl-item.zl-draft-item:hover {
+  background: #fffef7;
+  border-color: #1e1714;
+  border-left-color: var(--zl-item-accent, #ffb000);
+  box-shadow: 2px 2px 0 #1e1714;
+  transform: none;
 }
 
 .zl-draft-checkbox {
@@ -2156,9 +2106,11 @@
   }
 
   .zl-add-item-button {
-    min-height: 46px;
-    border-radius: 16px;
-    font-size: 0.86rem;
+    min-height: 50px;
+    padding: 0.25rem 0.5rem;
+    border-radius: 14px;
+    font-size: 1rem;
+    line-height: 1.32;
   }
 
   .zl-add-item-icon {
@@ -2219,7 +2171,7 @@
   }
 
   .zl-item-text {
-    font-size: 0.98rem;
+    font-size: 1rem;
     line-height: 1.32;
   }
 
@@ -2227,10 +2179,11 @@
     padding: 0.25rem 0.15rem;
   }
 
+  input.zl-edit-input[type="text"],
   .zl-edit-input {
-    font-size: 0.98rem;
+    font-size: 1rem;
     line-height: 1.32;
-    padding: 0.45rem 0.15rem;
+    padding: 0.25rem 0.15rem !important;
   }
 
   .zl-empty-state {
@@ -2372,6 +2325,109 @@ body.zl-touch-dragging {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
   transition-delay: 0.45s;
+}
+
+/* Dismiss tooltips immediately on click or whenever any popover/modal opens */
+[data-tip][data-tip-hidden="true"]::after,
+.zl-list-header.is-menu-open [data-tip]::after,
+html:has(dialog[open]) [data-tip]::after {
+  opacity: 0 !important;
+  transition-delay: 0s !important;
+  pointer-events: none !important;
+}
+
+/* ── Floating ⋯ Overflow Popover (Top Layer via popover="manual") ─────── */
+.zl-overflow-popover {
+  margin: 0;
+  inset: auto;
+  position: fixed;
+  z-index: 9999;
+  width: 13.25rem;
+  padding: 0.4rem;
+  border-radius: 1.1rem;
+  border: 2px solid #1e1714;
+  background: #fffef7;
+  color: #1e1714;
+  box-shadow: 3.5px 3.5px 0 #1e1714;
+  font-family: "Space Mono", monospace;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  transform-origin: top right;
+  animation: zl-popover-in 0.18s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes zl-popover-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.zl-overflow-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 42px;
+  padding: 0.45rem 0.7rem;
+  border: 1.5px solid transparent;
+  border-radius: 0.75rem;
+  background: transparent;
+  color: #1e1714;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 800;
+  line-height: 1.1;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    transform 0.12s ease;
+}
+
+.zl-overflow-item:hover,
+.zl-overflow-item:focus-visible {
+  background: color-mix(
+    in srgb,
+    var(--zl-vibe-control-bg, #ffb000) 24%,
+    #fbf1e4
+  );
+  border-color: rgba(30, 23, 20, 0.25);
+  outline: none;
+}
+
+.zl-overflow-item:active {
+  transform: scale(0.97);
+}
+
+.zl-overflow-divider {
+  height: 1.5px;
+  margin: 0.2rem 0.45rem;
+  background: rgba(30, 23, 20, 0.12);
+}
+
+.zl-overflow-item.is-destructive {
+  color: var(--zl-caution-ink, #8f3a28);
+}
+
+.zl-overflow-item.is-destructive:hover,
+.zl-overflow-item.is-destructive:focus-visible {
+  background: color-mix(in srgb, #ff8a7a 22%, #fffef7);
+  border-color: rgba(143, 58, 40, 0.35);
+}
+
+.zl-overflow-item.is-destructive.is-armed {
+  background: color-mix(in srgb, #ff8a7a 42%, #fffef7);
+  border-color: #1e1714;
+  color: #1e1714;
+  box-shadow: 1.5px 1.5px 0 #1e1714;
 }
 
 /* Right-anchored buttons keep their tooltips from clipping on the right edge of .zl-card */

@@ -1,8 +1,14 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { onMount } from "svelte";
   import { fly } from "svelte/transition";
-  import { quintOut } from "svelte/easing";
-  import { ANIMATION } from "$lib/constants";
+  import { backOut, cubicOut } from "svelte/easing";
+  import { activeList } from "$lib/services/lists/listsStore";
+  import {
+    activeToast,
+    ctaToastHosts,
+    dismissToast,
+    ensureToastListener,
+  } from "$lib/services/infrastructure/toastStore";
 
   const ICONS = {
     info: "M13 16h-1v-4h-1m1-4h.01M12 2a10 10 0 100 20 10 10 0 000-20z",
@@ -13,77 +19,40 @@
       "M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z",
   };
 
-  const TOAST_TYPES = new Set(["info", "success", "warning", "error"]);
-
-  const MAX_VISIBLE_TOASTS = 2;
-  const timers = new Map();
-
-  let toasts = [];
-  let toastId = 0;
   let toastContainer = null;
-  let lastToastMessage = "";
-  let lastToastTime = 0;
 
-  export function removeToast(id) {
-    const timer = timers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      timers.delete(id);
+  // Fallback pill renders ONLY when no full-size morphing CTA pill is on screen
+  // (e.g. list-first compact corner mic, /about, or while a <dialog> covers the CTA).
+  // Strictly single-slot and anchored cleanly at bottom-center — never over the mascot.
+  $: shouldRenderFallback =
+    Boolean($activeToast) &&
+    ($ctaToastHosts === 0 || Boolean($activeToast?.overDialog));
+
+  $: accentColor = $activeList?.primaryColor || "";
+
+  $: if (
+    shouldRenderFallback &&
+    toastContainer &&
+    typeof toastContainer.showPopover === "function"
+  ) {
+    try {
+      toastContainer.showPopover();
+    } catch {
+      // Popover already showing or unsupported
     }
-    toasts = toasts.filter((t) => t.id !== id);
   }
 
-  function addToast(detail) {
-    const message = detail?.message?.trim() || "";
-    if (!message) return null;
-
-    // Deduplicate identical toasts dispatched within 1200ms
-    const now = Date.now();
-    if (message === lastToastMessage && now - lastToastTime < 1200) {
-      return null;
+  function handleActionClick(event) {
+    event.stopPropagation();
+    const action = $activeToast?.action;
+    if (action?.onClick) {
+      action.onClick();
     }
-    lastToastMessage = message;
-    lastToastTime = now;
-
-    const id = ++toastId;
-    const type = TOAST_TYPES.has(detail?.type) ? detail.type : "info";
-    const duration =
-      type === "error"
-        ? ANIMATION.TOAST.ERROR_DURATION
-        : ANIMATION.TOAST.DISPLAY_DURATION;
-
-    // Prune oldest if at max capacity
-    if (toasts.length >= MAX_VISIBLE_TOASTS) {
-      removeToast(toasts[0].id);
-    }
-
-    toasts = [...toasts, { id, message, type }];
-
-    const timer = setTimeout(() => {
-      removeToast(id);
-    }, duration);
-    timers.set(id, timer);
-
-    // Promote to Top Layer via Popover API if supported
-    if (toastContainer && typeof toastContainer.showPopover === "function") {
-      try {
-        toastContainer.showPopover();
-      } catch {
-        // Popover already showing or unsupported
-      }
-    }
-
-    return id;
-  }
-
-  function handleToast(event) {
-    if (event?.detail) {
-      addToast(event.detail);
-    }
+    dismissToast();
   }
 
   onMount(() => {
-    window.addEventListener("ziplist:toast", handleToast);
+    ensureToastListener();
     if (toastContainer && typeof toastContainer.showPopover === "function") {
       try {
         toastContainer.showPopover();
@@ -92,136 +61,186 @@
       }
     }
   });
-
-  onDestroy(() => {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("ziplist:toast", handleToast);
-    }
-    for (const timer of timers.values()) {
-      clearTimeout(timer);
-    }
-    timers.clear();
-  });
 </script>
 
-<!-- The toast container stays continuously in the DOM so assistive tech (VoiceOver/NVDA)
-     can reliably announce live-region insertions. Using popover="manual" promotes it
-     into the browser's native Top Layer so toasts are never trapped behind <dialog> modals. -->
+<!-- Single-slot screen-reader live region + fallback pill when the main morphing CTA
+     is hidden behind a modal or collapsed into compact corner mode. -->
 <div
   bind:this={toastContainer}
   popover="manual"
   class="toast-container"
+  style={accentColor ? `--toast-list-accent: ${accentColor}` : ""}
   role="status"
   aria-live="polite"
   aria-atomic="true"
 >
-  {#each toasts as toast (toast.id)}
-    <button
-      type="button"
-      class="toast-item toast-{toast.type}"
-      transition:fly={{ y: -20, duration: 240, easing: quintOut }}
-      on:click={() => removeToast(toast.id)}
-      aria-label="{toast.message}. Close notification."
-    >
-      <svg
-        class="toast-icon"
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2.2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
+  {#if $activeToast && !shouldRenderFallback}
+    <span class="sr-only">{$activeToast.message}</span>
+  {/if}
+
+  {#if shouldRenderFallback && $activeToast}
+    {#key $activeToast.id}
+      <div
+        class="toast-item toast-{$activeToast.type}"
+        in:fly={{ y: 14, duration: 220, easing: backOut }}
+        out:fly={{ y: 10, duration: 150, easing: cubicOut }}
       >
-        <path d={ICONS[toast.type] || ICONS.info} />
-      </svg>
-      <span class="toast-message">{toast.message}</span>
-    </button>
-  {/each}
+        <button
+          type="button"
+          class="toast-dismiss-trigger"
+          on:click={dismissToast}
+          aria-label="{$activeToast.message}. Dismiss notification."
+        >
+          <svg
+            class="toast-icon"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d={ICONS[$activeToast.type] || ICONS.info} />
+          </svg>
+          <span class="toast-message">{$activeToast.message}</span>
+        </button>
+
+        {#if $activeToast.action}
+          <button
+            type="button"
+            class="toast-action-btn"
+            on:click={handleActionClick}
+          >
+            {$activeToast.action.label}
+          </button>
+        {/if}
+      </div>
+    {/key}
+  {/if}
 </div>
 
 <style>
   .toast-container {
-    /* Popover UA override */
     border: none;
     background: transparent;
-    padding: 0;
+    padding: 0 1rem;
     margin: 0;
     inset: auto;
-    /* Fixed top anchoring clears footer nav, record CTA, action buttons, and mobile keyboard */
     position: fixed;
-    top: calc(1.25rem + env(safe-area-inset-top, 0px));
+    bottom: calc(
+      var(--zl-footer-height, 4.75rem) + env(safe-area-inset-bottom, 0px) +
+        0.75rem
+    );
     left: 50%;
     transform: translateX(-50%);
     z-index: 99999;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.5rem;
     pointer-events: none;
     width: 100%;
-    max-width: 28rem;
-    padding: 0 1rem;
+    max-width: 26rem;
   }
 
   .toast-item {
     pointer-events: auto;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.625rem 1.1rem;
-    border-radius: 1rem;
+    gap: 0.45rem;
+    padding: 0.35rem 0.55rem 0.35rem 0.85rem;
+    border-radius: 9999px;
     border: 2px solid #1e1714;
-    background: #fbf1e4;
+    background: color-mix(
+      in srgb,
+      var(--toast-list-accent, var(--zl-vibe-control-bg, #ffb000)) 34%,
+      #fffef7
+    );
     color: #1e1714;
-    font-size: 0.9375rem;
-    font-weight: 700;
+    font-size: 0.875rem;
+    font-weight: 800;
     letter-spacing: 0;
-    box-shadow: 3px 3px 0 rgba(30, 23, 20, 0.82);
+    box-shadow: 3px 3px 0 #1e1714;
     max-width: 100%;
     min-height: 44px;
+    transition:
+      transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 0.16s ease;
+  }
+
+  .toast-dismiss-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0.2rem 0.35rem 0.2rem 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
     cursor: pointer;
     text-align: left;
-    transition:
-      transform 0.15s ease,
-      box-shadow 0.15s ease;
   }
 
   .toast-item:hover {
-    transform: translateY(1px);
-    box-shadow: 2px 2px 0 rgba(30, 23, 20, 0.82);
-  }
-
-  .toast-item:active {
-    transform: scale(0.97);
+    transform: translateY(-1px);
+    box-shadow: 4px 4px 0 #1e1714;
   }
 
   .toast-icon {
-    width: 1.125rem;
-    height: 1.125rem;
+    width: 1.05rem;
+    height: 1.05rem;
     flex-shrink: 0;
   }
 
-  .toast-success {
-    background: color-mix(in srgb, var(--zl-cta-color, #ffcc33) 32%, #fbf1e4);
-  }
-
   .toast-warning {
-    background: #f8e9bf;
+    background: color-mix(in srgb, #ffb000 32%, #fffef7);
   }
 
   .toast-error {
-    background: #f2d9d2;
+    background: color-mix(in srgb, #ff8a7a 34%, #fffef7);
   }
 
   .toast-message {
-    line-height: 1.3;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .toast-action-btn {
+    flex-shrink: 0;
+    min-height: 32px;
+    padding: 0.2rem 0.65rem;
+    border-radius: 9999px;
+    border: 1.5px solid #1e1714;
+    background: #fffef7;
+    color: #1e1714;
+    font-size: 0.75rem;
+    font-weight: 900;
+    cursor: pointer;
+    box-shadow: 1.5px 1.5px 0 #1e1714;
+    transition:
+      transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 0.14s ease;
+  }
+
+  .toast-action-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 2px 2px 0 #1e1714;
+  }
+
+  .toast-action-btn:active {
+    transform: translateY(1px);
+    box-shadow: none;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .toast-item {
+    .toast-item,
+    .toast-action-btn {
       transition: none !important;
     }
   }
