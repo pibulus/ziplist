@@ -455,6 +455,50 @@ class ZiplistSoundService extends Weightless {
     this.lastCheckTime = 0;
     this.activeContextUsers = 0;
     this._idleSuspendTimer = null;
+
+    // On iOS Safari, screen-lock or switching apps transitions AudioContext to
+    // "interrupted". Re-arming a one-shot gesture warm on visibility return
+    // restores frame-0 audio synchronously on the very next tap.
+    if (typeof document !== "undefined" && typeof window !== "undefined") {
+      const primeOnGesture = () => {
+        this.warmContext();
+      };
+      document.addEventListener("visibilitychange", () => {
+        if (
+          document.visibilityState === "visible" &&
+          this.context &&
+          (this.context.state === "suspended" ||
+            this.context.state === "interrupted")
+        ) {
+          window.addEventListener("pointerdown", primeOnGesture, {
+            once: true,
+            passive: true,
+          });
+          window.addEventListener("keydown", primeOnGesture, {
+            once: true,
+            passive: true,
+          });
+        }
+      });
+    }
+  }
+
+  /**
+   * Override Weightless.getContext() to recover from iOS Safari's "interrupted"
+   * AudioContext state (entered on screen lock, phone calls, or app switching)
+   * in addition to standard "suspended".
+   */
+  async getContext() {
+    const ctx = this.getSharedContext();
+    if (!ctx) return null;
+    if (ctx.state === "suspended" || ctx.state === "interrupted") {
+      try {
+        await ctx.resume();
+      } catch {
+        return null;
+      }
+    }
+    return ctx.state === "running" ? ctx : null;
   }
 
   /**
@@ -474,11 +518,12 @@ class ZiplistSoundService extends Weightless {
 
   /**
    * Pre-warm and resume the shared AudioContext inside an early user gesture
-   * so the very first tap sounds on frame 0 instead of paying cold-start latency.
+   * so the very first tap sounds on frame 0 instead of paying cold-start latency
+   * — and recovers immediately after iOS Safari screen lock ("interrupted").
    */
   warmContext() {
     const ctx = this.getSharedContext();
-    if (ctx && ctx.state === "suspended") {
+    if (ctx && (ctx.state === "suspended" || ctx.state === "interrupted")) {
       ctx.resume?.().catch(() => {});
     }
     return ctx;
