@@ -2,10 +2,12 @@
 // contributorEmail — zero-storage Passport note with 4-word passkey & QR
 // ═══════════════════════════════════════════════════════════════════════════
 
+import crypto from "node:crypto";
 import { env } from "$env/dynamic/private";
 import {
+  cardSeedFor,
   generateMemberIdentity,
-  getSyncRoomId,
+  normalizeCode,
   parseFourWordPasskey,
 } from "$lib/softstack-passport/index.js";
 import { vaultHashForCode } from "$lib/server/contributor/licenseCrypto.js";
@@ -72,17 +74,23 @@ export function buildUnlockLink(appOrigin, phraseOrCode) {
   return `${origin}/#unlock=${encodeURIComponent(phraseOrCode)}`;
 }
 
+function safeCodeHash(code) {
+  const raw = String(code ?? "").trim();
+  if (!raw) return "";
+  if (normalizeCode(raw)) return vaultHashForCode(raw);
+  return crypto
+    .createHash("sha256")
+    .update(`softstack-passport-id:${raw.toUpperCase()}`)
+    .digest("hex");
+}
+
 export function derivePassportIdentityFromCode(code, phrase = "") {
   const cleanPhrase =
     parseFourWordPasskey(phrase)?.phrase ||
     parseFourWordPasskey(code)?.phrase ||
     "";
-  // Match browser `getVaultHash` + `MembershipCard.svelte`: when a 4-word
-  // passkey is present, derive identity from the passkey's sync hash, not the
-  // SS- code hash, so the emailed identity matches the in-app card.
-  const hash = cleanPhrase
-    ? getSyncRoomId(cleanPhrase)
-    : vaultHashForCode(code);
+  // Phrase-First Law: derive visual identity from the 4-word passkey when present.
+  const hash = cleanPhrase ? cardSeedFor(cleanPhrase) : safeCodeHash(code);
   if (!hash) return { memberName: "", phrase: cleanPhrase };
   const identity = generateMemberIdentity(
     hash,
@@ -136,7 +144,7 @@ export function buildContributorEmail({
     `Link this device: ${unlockUrl}`,
     resolvedPhrase
       ? `4-word passkey: ${resolvedPhrase}`
-      : `Passport ID: ${code} (enter your four words in the app to restore)`,
+      : "Enter your four words in the app to restore this Passport.",
     "",
     "Twelve lists, on every device you own.",
     "Shared lists that stay open for a year.",
@@ -155,7 +163,6 @@ export function buildContributorEmail({
     .filter((line) => line !== null)
     .join("\n");
 
-  const safeCode = escapeHtml(code);
   const safeUrl = escapeHtml(unlockUrl);
   const safeMemberName = displayMemberName ? escapeHtml(displayMemberName) : "";
   const safePhrase = resolvedPhrase ? escapeHtml(resolvedPhrase) : "";
@@ -177,9 +184,7 @@ export function buildContributorEmail({
 				<div style="display:inline-block;max-width:100%;box-sizing:border-box;padding:12px 18px;background:#fbf1e4;border:2px solid #1e1714;border-radius:14px;box-shadow:3px 3px 0 #1e1714;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;font-weight:800;letter-spacing:0.01em;overflow-wrap:anywhere;color:#1e1714;">${safePhrase}</div>
 			</td></tr>`
     : `<tr><td align="center" style="padding:18px 0 0;">
-				<div style="font-size:11px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;${muted}padding-bottom:8px;">Passport ID</div>
-				<div style="display:inline-block;padding:12px 18px;background:#fbf1e4;border:2px solid #1e1714;border-radius:14px;box-shadow:3px 3px 0 #1e1714;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:16px;font-weight:800;letter-spacing:0.06em;color:#1e1714;">${safeCode}</div>
-				<div style="padding-top:8px;font-size:12px;${muted}">Enter your four words in the app to restore.</div>
+				<div style="padding-top:4px;font-size:12px;${muted}">Enter your four words in the app to restore.</div>
 			</td></tr>`;
   // The buyer's actual card, drawn from the same seeded skin they see in the
   // app. The HTML reproduction below is the fallback so a purchase never loses

@@ -4,6 +4,7 @@
   import {
     getContributorTokenSnapshot,
     isContributor,
+    readContributorStamps,
     readContributorTerm,
     setContributorStatus,
   } from "$lib";
@@ -29,19 +30,19 @@
 
   const MAX_PASSPORT_CODE_LENGTH = 160;
   const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
-  const MONTH_NAMES = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+  const SHORT_MONTHS = [
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
   ];
 
   let status = "checking"; // "checking" | "manual" | "importing" | "ready"
@@ -68,13 +69,30 @@
   let confirmingDisconnect = false;
   let passportExpiry = null;
   let passportIsLifetime = false;
+  let passportStamps = [];
 
-  $: passportExpiryLabel = passportExpiry
-    ? `${passportExpiry.getUTCDate()} ${MONTH_NAMES[passportExpiry.getUTCMonth()]} ${passportExpiry.getUTCFullYear()}`
-    : "";
   $: passportDaysLeft = passportExpiry
     ? Math.ceil((passportExpiry.getTime() - Date.now()) / 86400000)
     : null;
+  $: mintedTermLabel = passportIsLifetime
+    ? "FOREVER"
+    : passportExpiry
+      ? `${passportDaysLeft > 0 ? "GOOD TIL" : "LAPSED"} ${SHORT_MONTHS[passportExpiry.getUTCMonth()]} ${passportExpiry.getUTCFullYear()}`
+      : "";
+  $: syncPeers = Math.max(0, $deviceSyncStore.peers || 0);
+  $: hasSyncFault = ["mismatch", "error", "unavailable"].includes(
+    $deviceSyncStore.status,
+  );
+  $: mintedStatusLabel =
+    $deviceSyncStore.status === "mismatch"
+      ? "RE-LINK NEEDED"
+      : ["error", "unavailable"].includes($deviceSyncStore.status)
+        ? "SYNC RESTING"
+        : ["connecting", "disconnected"].includes($deviceSyncStore.status)
+          ? "LINKING…"
+          : $deviceSyncStore.status === "connected" && syncPeers > 1
+            ? `LINKED · ${syncPeers} DEVICES`
+            : "THIS DEVICE";
 
   $: parsedPhrase = parseFourWordPasskey(passportCode)?.phrase || "";
   $: hasPasskey = Boolean(parsedPhrase);
@@ -85,6 +103,7 @@
     const term = readContributorTerm();
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
+    passportStamps = readContributorStamps();
     const stored = readStoredSupporterCode();
     passportCode = stored || "";
     const seed = stored || ($isContributor ? "contributor-active" : "");
@@ -134,6 +153,7 @@
     const term = readContributorTerm();
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
+    passportStamps = readContributorStamps();
     vaultHash = await getVaultHash(savedCode);
     await deviceSyncStore.enableSync();
     window.history.replaceState({}, "", "/passport");
@@ -275,6 +295,7 @@
     vaultHash = "";
     passportExpiry = null;
     passportIsLifetime = false;
+    passportStamps = [];
     confirmingDisconnect = false;
     justSynced = false;
     status = "manual";
@@ -417,37 +438,36 @@
       <p class="text-xs font-bold text-[#5c514a] sm:text-sm">
         {#if isUnlockedView}
           {#if hasPasskey}
-            Scan the QR or tap the passkey
+            Tap passkey to copy · flip for QR
           {:else}
             Enter the 4-word passkey below to link another device.
           {/if}
         {:else}
-          Scan the QR stamp on another screen or enter the 4-word passkey below.
+          Flip the Passport on another screen for QR or enter the 4-word passkey
+          below.
         {/if}
       </p>
     </div>
 
-    {#if isUnlockedView && vaultHash}
-      <div class="flex flex-col items-center gap-1.5 py-1">
-        <MembershipCard
-          {vaultHash}
-          {passportCode}
-          passportPhrase={parsedPhrase}
-        />
-        {#if !passportIsLifetime && passportExpiryLabel}
-          <p
-            class="px-2 text-center text-[11px] font-black uppercase tracking-[0.08em] text-[#5c514a]"
-          >
-            {passportDaysLeft > 0
-              ? `Good until ${passportExpiryLabel}`
-              : `Lapsed ${passportExpiryLabel}`}
-          </p>
-        {/if}
-      </div>
+    {#if isUnlockedView}
+      {#if hasPasskey}
+        <div class="flex flex-col items-center gap-1.5 py-1">
+          <MembershipCard
+            {vaultHash}
+            {passportCode}
+            passportPhrase={parsedPhrase}
+            termLabel={mintedTermLabel}
+            statusLabel={mintedStatusLabel}
+            stamps={passportStamps}
+          />
+        </div>
+      {/if}
 
-      <div class="mt-2">
-        <SyncPresence />
-      </div>
+      {#if hasSyncFault}
+        <div class="mt-2">
+          <SyncPresence />
+        </div>
+      {/if}
 
       <div class="mt-3 space-y-2.5 text-center">
         {#if hasPasskey}

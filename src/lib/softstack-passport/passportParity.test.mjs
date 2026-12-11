@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
+  cardSeedFor,
   codeInput,
   deriveLegacyPhrase,
   formatCode,
@@ -9,16 +10,19 @@ import {
   getSyncRoomId,
   idInput,
   normalizeCode,
+  normalizeStamps,
   parseFourWordPasskey,
   PASSPHRASE_ENTROPY_BITS,
   phraseFromHash,
   phraseInput,
+  PREVIEW_PHRASE,
+  PREVIEW_SEED,
   renderMembershipCard,
   selectSkin,
   WORDS,
 } from "./index.js";
 
-const EXPECTED_MANIFEST_SHA256 = "7b793e1d7c5677d4fb5cea6cae0f9ab3f2ebb797889f09486f33f49b8e70a50c";
+const EXPECTED_MANIFEST_SHA256 = "d7b11e5f41b7fbfa694db43a9b76c85a3c91442e9f4d57ed89ef2419ae129600";
 
 const vectors = JSON.parse(
   readFileSync(new URL("./test-vectors.json", import.meta.url), "utf8"),
@@ -46,17 +50,26 @@ const digest = createHmac("sha256", vectors.secret)
 assert.equal(formatCode(digest.slice(0, 12)), vectors.code);
 assert.equal(normalizeCode(vectors.code.toLowerCase()), vectors.code);
 
-const hash = createHash("sha256").update(idInput(vectors.code)).digest("hex");
-assert.equal(hash, vectors.vaultHash);
-const identity = generateMemberIdentity(hash, vectors.code, {
+// Storage arm vaultHash stays strictly decoupled from visual cardSeed.
+const vaultHash = createHash("sha256")
+  .update(idInput(vectors.code))
+  .digest("hex");
+assert.equal(vaultHash, vectors.vaultHash);
+
+// Phrase-First identity: same 4 words -> same person & skin everywhere.
+const cardSeed = cardSeedFor(vectors.phrase);
+assert.equal(cardSeed, vectors.cardSeed);
+assert.equal(getSyncRoomId(vectors.phrase), vectors.syncRoomId);
+
+const identity = generateMemberIdentity(vaultHash, vectors.code, {
   phrase: vectors.phrase,
 });
 assert.equal(identity.name, vectors.identity.name);
 assert.equal(identity.phrase, vectors.identity.phrase);
-assert.equal(identity.memberId, vectors.code);
-assert.equal(getSyncRoomId(vectors.phrase), vectors.syncRoomId);
+assert.equal(identity.initials, vectors.identity.initials);
+assert.equal(identity.cardSeed, vectors.cardSeed);
 
-// Legacy holder keeps their stored name and legacy phrase through migration
+// Legacy helper still produces deterministic fallback when no phrase exists.
 const legacyIdentity = generateMemberIdentity(
   vectors.legacy.vaultHash,
   vectors.legacy.code,
@@ -67,55 +80,85 @@ assert.equal(
   vectors.legacy.phrase,
 );
 
-// One wrong word fails cleanly in < 50ms
+// One wrong word fails cleanly in < 50ms.
 const t0 = performance.now();
 assert.equal(parseFourWordPasskey(vectors.phrase)?.phrase, vectors.phrase);
-assert.equal(parseFourWordPasskey("umbra-scanner-amplify-notawordinbank"), null);
+assert.equal(
+  parseFourWordPasskey("umbra-scanner-amplify-notawordinbank"),
+  null,
+);
 assert.ok(performance.now() - t0 < 50);
 
-const skin = selectSkin(hash);
+// Phrase-First skin & palette.
+const skin = selectSkin(cardSeed);
 assert.equal(skin.name, vectors.card.skin);
 assert.equal(skin.palette.name, vectors.card.palette);
 assert.deepEqual(skin.choices, vectors.card.choices);
 
-const resting = renderMembershipCard({
-  identity,
-  skin,
-  appName: "ZipList",
-  qrUrl: "https://ziplist.app/#sync=test",
-  qrImageUrl: "data:image/png;base64,AAAA",
+// Preview specimen: front-only, ZERO QR, ZERO flip, ZERO back plate.
+assert.equal(PREVIEW_PHRASE, vectors.preview.phrase);
+assert.equal(PREVIEW_SEED, vectors.preview.seed);
+const previewIdentity = generateMemberIdentity("", "", {
+  phrase: PREVIEW_PHRASE,
 });
-assert.match(resting, /data-passport-name="Quiet Tapir"/);
-assert.match(resting, /data-passport-masked="true"/);
-assert.ok(!resting.includes(vectors.phrase), "Resting card leaked passphrase");
-assert.ok(resting.includes("passport-qr-stamp"), "Resting card missing QR stamp");
-assert.ok(resting.includes("data:image/png;base64,AAAA"), "Resting card missing QR image");
-assert.match(resting, />••••• ••••• ••••• •••••<\/p>/);
+assert.equal(previewIdentity.name, vectors.preview.name);
+const previewSkin = selectSkin(PREVIEW_SEED);
+assert.equal(previewSkin.palette.name, vectors.preview.palette);
+const previewHtml = renderMembershipCard({
+  identity: previewIdentity,
+  skin: previewSkin,
+  appName: "ZipList",
+  appSlug: "ziplist",
+  isPreview: true,
+  qrImageUrl: "data:image/png;base64,SHOULD_NOT_RENDER",
+});
+assert.match(previewHtml, /is-preview/);
+assert.match(previewHtml, /SPECIMEN · TAP TO SHUFFLE/);
+assert.match(previewHtml, />Pastel Gecko<\/p>/);
+assert.ok(!previewHtml.includes("SHOULD_NOT_RENDER"), "Preview leaked QR");
+assert.ok(!previewHtml.includes("passport-flip-btn"), "Preview leaked flip button");
+assert.ok(!previewHtml.includes("passport-card-back"), "Preview leaked back face");
 
-const qrHidden = renderMembershipCard({
+// Unlocked Passport v2 card: 4 words front, minted meta, QR + earned stamps back, ZERO SS- UI.
+const unlockedHtml = renderMembershipCard({
   identity,
   skin,
   appName: "ZipList",
-  showQr: false,
-  qrUrl: "https://ziplist.app/#sync=test",
+  appSlug: "ziplist",
   qrImageUrl: "data:image/png;base64,AAAA",
+  termLabel: "GOOD TIL DEC 2027",
+  statusLabel: "LINKED · 2 DEVICES",
+  stamps: ["ziplist", "talktype"],
 });
-assert.ok(!qrHidden.includes("data:image/png;base64,AAAA"), "Explicit showQr: false rendered QR");
+assert.match(unlockedHtml, /data-passport-flip="front"/);
+assert.match(unlockedHtml, /role="group"/);
+assert.ok(!unlockedHtml.includes('role="button"'), "Nested role=button regression");
+assert.match(unlockedHtml, /data-passport-name="Misty Ibis"/);
+assert.match(unlockedHtml, />Misty Ibis<\/p>/);
+assert.match(unlockedHtml, />umbra-scanner-amplify-cosmos<\/span>/);
+assert.match(unlockedHtml, /GOOD TIL DEC 2027 · LINKED · 2 DEVICES/);
+assert.match(unlockedHtml, /passport-emv-chip/);
+assert.match(unlockedHtml, /passport-flip-btn/);
+assert.match(unlockedHtml, /aria-hidden="true" inert data-passport-card-back/);
+assert.match(unlockedHtml, /data:image\/png;base64,AAAA/);
+assert.match(unlockedHtml, /data-stamp="ziplist"/);
+assert.match(unlockedHtml, /data-stamp="talktype"/);
+assert.ok(!unlockedHtml.includes('data-stamp="qrbuddy"'), "Unearned stamp leaked");
+assert.ok(!unlockedHtml.includes("SS-FA39"), "SS- code leaked onto UI card");
+assert.ok(!unlockedHtml.includes("•••••"), "Masked dots regressed");
 
-const html = renderMembershipCard({
-  identity,
-  skin,
-  appName: "ZipList",
-  revealed: true,
-  showQr: true,
-  qrUrl: "https://ziplist.app/#sync=test",
-  qrImageUrl: "data:image/png;base64,AAAA",
+// Earned-only stamps normalization.
+assert.deepEqual(normalizeStamps(["talktype", "ziplist", "talktype"]), [
+  "ziplist",
+  "talktype",
+]);
+
+// Longest-phrase stress vector (four 10-char bank words = 43 chars).
+const longestIdentity = generateMemberIdentity("", "", {
+  phrase: vectors.longest.phrase,
 });
-assert.match(html, /data-passport-name="Quiet Tapir"/);
-assert.match(html, /data-passport-phrase="umbra-scanner-amplify-cosmos"/);
-assert.match(html, /data-member-id="SS-FA39-DE19-4608"/);
-assert.match(html, />Quiet Tapir<\/p>/);
-assert.match(html, />umbra-scanner-amplify-cosmos<\/p>/);
+assert.equal(longestIdentity.name, vectors.longest.name);
+assert.equal(cardSeedFor(vectors.longest.phrase), vectors.longest.seed);
 
 const actualManifestHash = createHash("sha256")
   .update(manifestBytes)
@@ -137,4 +180,4 @@ for (const [file, expected] of Object.entries(manifest.files)) {
   );
 }
 
-console.log("✓ SoftStack passport vector, card and vendored hashes match");
+console.log("✓ SoftStack Passport v2 vector, card and vendored hashes match");

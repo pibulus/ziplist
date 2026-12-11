@@ -1,7 +1,11 @@
 <script>
   import { onDestroy, onMount } from "svelte";
   import { browser } from "$app/environment";
-  import { setContributorStatus } from "$lib";
+  import {
+    readContributorStamps,
+    readContributorTerm,
+    setContributorStatus,
+  } from "$lib";
   import MembershipCard from "$lib/components/ui/MembershipCard.svelte";
   import { generateMemberIdentity } from "$lib/softstack-passport/identity.js";
   import Confetti from "$lib/components/ui/Confetti.svelte";
@@ -18,6 +22,8 @@
   let contributorCode = "";
   let contributorPhrase = "";
   let vaultHash = "";
+  let passportStamps = ["ziplist"];
+  let mintedTermLabel = "";
   let checkoutId = "";
   let pollTimer;
   let copyMessageTimer;
@@ -34,13 +40,8 @@
     phrase: contributorPhrase,
   });
   $: displayPasskey =
-    contributorPhrase ||
-    (!identity.isFallback ? identity.phrase : "") ||
-    contributorCode;
-  $: unlockUrl =
-    contributorPhrase || contributorCode
-      ? buildDeviceSyncUrl(contributorPhrase || contributorCode)
-      : "";
+    contributorPhrase || (!identity.isFallback ? identity.phrase : "");
+  $: unlockUrl = displayPasskey ? buildDeviceSyncUrl(displayPasskey) : "";
 
   function claimStorageKey(id) {
     return `ziplist_checkout_claim_${id}`;
@@ -101,6 +102,27 @@
       contributorCode = savedCode || payload.code || "";
       contributorPhrase = payload.phrase || "";
       setContributorStatus(true, payload.token || null);
+      const term = readContributorTerm(payload.token || undefined);
+      const SHORT_MONTHS = [
+        "JAN",
+        "FEB",
+        "MAR",
+        "APR",
+        "MAY",
+        "JUN",
+        "JUL",
+        "AUG",
+        "SEP",
+        "OCT",
+        "NOV",
+        "DEC",
+      ];
+      mintedTermLabel = term.isLifetime
+        ? "FOREVER"
+        : term.expiry
+          ? `GOOD TIL ${SHORT_MONTHS[term.expiry.getUTCMonth()]} ${term.expiry.getUTCFullYear()}`
+          : "";
+      passportStamps = readContributorStamps(payload.token || undefined);
       sessionStorage.removeItem(claimStorageKey(checkoutId));
       showConfetti = true;
 
@@ -218,13 +240,16 @@
       </div>
     {/if}
 
-    {#if contributorCode}
-      {#if vaultHash}
-        <div class="w-full max-w-[310px]">
+    {#if displayPasskey}
+      {#if vaultHash || contributorPhrase}
+        <div class="w-full max-w-[342px]">
           <MembershipCard
             {vaultHash}
             passportCode={contributorCode}
-            passportPhrase={contributorPhrase}
+            passportPhrase={displayPasskey}
+            termLabel={mintedTermLabel}
+            statusLabel="THIS DEVICE"
+            stamps={passportStamps}
           />
         </div>
       {/if}
@@ -233,8 +258,8 @@
         <p>4-Word Passport Key</p>
         <strong>{displayPasskey}</strong>
         <span
-          >Keep this 4-word key or scan the Passport QR above to link another
-          phone or laptop.</span
+          >Keep this 4-word key or flip the Passport above for the pairing QR on
+          another phone or laptop.</span
         >
         <div class="zl-code-actions">
           <button
@@ -255,6 +280,17 @@
         {#if copyMessage}
           <p class="zl-copy-feedback" aria-live="polite">{copyMessage}</p>
         {/if}
+      </div>
+    {:else if status === "paid"}
+      <div class="zl-code-card">
+        <p>Passport Active</p>
+        <span
+          >ZipList unlocked this device. Open Passport to link your 4-word
+          passkey across devices.</span
+        >
+        <div class="zl-code-actions">
+          <a href="/passport" class="zl-code-copy-button">Open Passport</a>
+        </div>
       </div>
     {/if}
 

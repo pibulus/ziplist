@@ -11,12 +11,14 @@
 // sweep. Everything a buyer needs (face, name, passkey, QR) is identical to
 // what they see in the app, because it comes from the same pure functions.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  cardSeedFor,
   generateMemberIdentity,
-  getSyncRoomId,
+  normalizeCode,
   parseFourWordPasskey,
 } from "$lib/softstack-passport/index.js";
 import { selectSkin } from "$lib/softstack-passport/skins.js";
@@ -385,6 +387,16 @@ export function buildPassportCardSvg({
  * Returns null when the inputs can't produce an identity — callers fall back
  * to the plain HTML card rather than sending a half-drawn passport.
  */
+function safeCodeHash(code) {
+  const raw = String(code ?? "").trim();
+  if (!raw) return "";
+  if (normalizeCode(raw)) return vaultHashForCode(raw);
+  return crypto
+    .createHash("sha256")
+    .update(`softstack-passport-id:${raw.toUpperCase()}`)
+    .digest("hex");
+}
+
 export async function renderPassportCardPng({
   code,
   phrase,
@@ -397,11 +409,9 @@ export async function renderPassportCardPng({
     parseFourWordPasskey(phrase)?.phrase ||
     parseFourWordPasskey(code)?.phrase ||
     "";
-  // Match browser `getVaultHash` + `MembershipCard.svelte` so the emailed card
-  // carries the exact same name, skin, palette, and DiceBear face as the app.
-  const hash = cleanPhrase
-    ? getSyncRoomId(cleanPhrase)
-    : vaultHashForCode(code);
+  // Phrase-First Law: seed identity, skin, palette, and DiceBear avatar from
+  // `cardSeedFor(phrase)` so emailed PNGs match both in-app cards 100%.
+  const hash = cleanPhrase ? cardSeedFor(cleanPhrase) : safeCodeHash(code);
   if (!hash) return null;
 
   const identity = generateMemberIdentity(
@@ -445,7 +455,7 @@ export async function renderPassportCardPng({
   const svg = buildPassportCardSvg({
     appLabel,
     memberName: memberName || identity.name,
-    passkey: cleanPhrase || identity.phrase || code,
+    passkey: cleanPhrase || identity.phrase || "",
     initials: initialsFor(memberName || identity.name),
     palette,
     skin,

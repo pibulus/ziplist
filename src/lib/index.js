@@ -154,6 +154,19 @@ export function readContributorTerm(token = getContributorTokenSnapshot()) {
   };
 }
 
+/**
+ * Read earned SoftStack Passport Visa Stamps from the signed contributor token.
+ * Falls back to `["ziplist"]` when the holder is unlocked with a legacy unstamped token.
+ */
+export function readContributorStamps(token = getContributorTokenSnapshot()) {
+  const claims = readTokenClaims(token);
+  if (Array.isArray(claims?.stamps)) {
+    const clean = claims.stamps.filter((s) => typeof s === "string" && s.trim());
+    if (clean.length > 0) return clean;
+  }
+  return claims ? ["ziplist"] : [];
+}
+
 export function setContributorStatus(isUnlocked, token = null) {
   contributor.set(isUnlocked ? "true" : "false");
 

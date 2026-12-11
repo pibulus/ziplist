@@ -1,28 +1,25 @@
 <script>
   /**
-   * ZipList's Passport card wrapper.
+   * ZipList's Passport v2 card wrapper.
    *
-   * Everything visual — markup, CSS, skins, palette, avatar, identity — comes
-   * from `$lib/softstack-passport`. This file only owns Svelte state, events and
-   * ZipList's adapters (sync URL, QR, clipboard, sound, haptics, confetti,
-   * storage). Keep it that way: a visual change belongs in the shared module.
+   * Everything visual & interactive — markup, CSS, skins, palette, stamps,
+   * 3D flip, pointer holofoil, in-place DOM patching — comes from
+   * `$lib/softstack-passport`. This thin wrapper owns only Svelte props and
+   * ZipList's adapters (sync URL, local QR, clipboard, sound, haptics,
+   * confetti, custom avatar storage).
    */
-  import { afterUpdate, onMount } from "svelte";
+  import { onMount } from "svelte";
   import {
-    deriveLegacyPhrase,
+    cardSeedFor,
     generateMemberIdentity,
-    maskPassphrase,
+    mountPassportCard,
     parseFourWordPasskey,
-  } from "$lib/softstack-passport/index.js";
-  import {
-    selectSkin,
-    selectNamedSkin,
-    shuffleSkinSeed,
-  } from "$lib/softstack-passport/skins.js";
-  import {
-    cardStyleFor,
+    PREVIEW_PHRASE,
+    PREVIEW_SEED,
     renderMembershipCard,
-  } from "$lib/softstack-passport/card.html.js";
+    selectNamedSkin,
+    selectSkin,
+  } from "$lib/softstack-passport/index.js";
   import {
     buildPassportAvatar,
     clearCustomPassportAvatar,
@@ -44,339 +41,160 @@
   export let vaultHash = "";
   export let passportCode = "";
   export let passportPhrase = "";
-  // Optional: force a named skin (e.g. 'hacker') for preview/dev.
   export let skinName = "";
   export let isPreview = false;
+  export let termLabel = "";
+  export let statusLabel = "";
+  export let stamps = [];
 
   const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
 
   let hostEl;
-  let cardEl = null;
-  let avatarInputEl = null;
+  let controller = null;
   let storedPassportCode = "";
   let customAvatarUri = "";
-  let shuffleSeed = 0;
-  let showTapBurst = false;
-  let tapBurstKey = 0;
-  let reducedMotion = false;
-  let isSquishing = false;
-  let squishTimer = null;
-  let idCopied = false;
-  let idCopiedTimer = null;
-  let revealed = false;
-  let revealTimer = null;
-  let showQr = true;
-  let qrTimer = null;
   let passportQrImageUrl = "";
   let previousQrUrl = "";
+  let showTapBurst = false;
+  let tapBurstKey = 0;
+  let burstTargetEl = null;
 
-  // Pointer-driven holofoil state (0-100 across the card face).
-  let mouseX = 50;
-  let mouseY = 50;
-  let isHovered = false;
-  let rafId = null;
-  let pendingX = 50;
-  let pendingY = 50;
+  function resolvePhrase(preview, phraseProp, codeProp) {
+    if (preview) return PREVIEW_PHRASE;
+    return (
+      parseFourWordPasskey(phraseProp)?.phrase ||
+      parseFourWordPasskey(codeProp)?.phrase ||
+      ""
+    );
+  }
 
-  const clamp = (value, min = 0, max = 100) =>
-    Math.min(max, Math.max(min, value));
+  function resolveIdentity(preview, hash, codeProp, phrase) {
+    if (preview) {
+      return generateMemberIdentity("", "", { phrase: PREVIEW_PHRASE });
+    }
+    return generateMemberIdentity(hash, codeProp, { phrase });
+  }
+
+  function resolveSeed(preview, phrase, hash) {
+    if (preview) return PREVIEW_SEED;
+    return cardSeedFor(phrase, hash);
+  }
+
+  function resolveAvatar(seed, style) {
+    if (!isPreview && customAvatarUri) return customAvatarUri;
+    return buildPassportAvatar(seed || "ziplist", style);
+  }
+
+  // SSR first-paint markup (render-once; controller patches in place post-mount).
+  const initPhrase = resolvePhrase(isPreview, passportPhrase, passportCode);
+  const initSeed = resolveSeed(isPreview, initPhrase, vaultHash);
+  const initIdentity = resolveIdentity(
+    isPreview,
+    vaultHash,
+    passportCode,
+    initPhrase,
+  );
+  const initSkin = skinName
+    ? selectNamedSkin(skinName, initSeed)
+    : selectSkin(initSeed);
+  const initialMarkup = renderMembershipCard({
+    identity: initIdentity,
+    skin: initSkin,
+    appName: "ZipList",
+    appSlug: "ziplist",
+    isPreview,
+    avatarUri: buildPassportAvatar(initSeed || "ziplist", initSkin.avatarStyle),
+    customAvatar: false,
+    qrImageUrl: "",
+    termLabel,
+    statusLabel,
+    stamps,
+  });
 
   $: effectivePassportCode = passportCode || storedPassportCode;
-  $: previewSamplePhrase = isPreview ? deriveLegacyPhrase(vaultHash) : "";
-  $: effectivePhrase =
-    previewSamplePhrase ||
-    passportPhrase ||
-    parseFourWordPasskey(effectivePassportCode)?.phrase ||
-    "";
-  $: identity = generateMemberIdentity(vaultHash, effectivePassportCode, {
-    phrase: effectivePhrase,
-  });
-  $: hasVaultHash = !identity.isFallback;
-
-  // Base coordinate for initial SSR/HTML render; shuffled skins apply in-place
-  // on cardEl so tapping the card never destroys and recreates {@html markup}.
-  $: baseSkin = skinName
-    ? selectNamedSkin(skinName, vaultHash)
-    : selectSkin(vaultHash);
-  $: activeSkin = shuffleSeed > 0 ? shuffleSkinSeed(shuffleSeed) : baseSkin;
-  $: baseAvatarUri =
-    (!isPreview && customAvatarUri) ||
-    buildPassportAvatar(vaultHash || "ziplist", baseSkin.avatarStyle);
-  $: activeAvatarUri =
-    (!isPreview && customAvatarUri) ||
-    buildPassportAvatar(vaultHash || "ziplist", activeSkin.avatarStyle);
-
-  // The 4-word passkey is the sole root credential; preview/fallback cards encode the public app URL.
-  $: passportSyncUrl =
-    !isPreview && hasVaultHash && (effectivePhrase || identity.phrase)
-      ? buildDeviceSyncUrl(effectivePhrase || identity.phrase)
-      : "";
-  $: qrTargetUrl = passportSyncUrl || "https://ziplist.app";
-
-  $: if (qrTargetUrl !== previousQrUrl) {
-    previousQrUrl = qrTargetUrl;
-    renderQrDataUrl(qrTargetUrl, { size: 256 })
-      .then((dataUrl) => {
-        passportQrImageUrl = dataUrl;
-      })
-      .catch((error) => {
-        console.warn("[MembershipCard] Local QR render failed:", error);
-        passportQrImageUrl = "";
-      });
-  }
-
-  $: markup = renderMembershipCard({
-    identity,
-    skin: baseSkin,
-    appName: "ZipList",
+  $: effectivePhrase = resolvePhrase(
     isPreview,
-    avatarUri: baseAvatarUri,
-    customAvatar: Boolean(customAvatarUri),
-    qrUrl: passportSyncUrl,
-    qrImageUrl: passportQrImageUrl,
-    reducedMotion,
-    // Keep reveal state out of {@html markup} so Reveal/Hide and copy-flash
-    // patch the passkey in-place without tearing down the card DOM.
-    revealed: isPreview,
-    showQr,
-  });
+    passportPhrase,
+    effectivePassportCode,
+  );
+  $: cardSeed = resolveSeed(isPreview, effectivePhrase, vaultHash);
+  $: identity = resolveIdentity(
+    isPreview,
+    vaultHash,
+    effectivePassportCode,
+    effectivePhrase,
+  );
 
-  function applyRevealState(targetCard, isRevealed, currentIdentity) {
-    if (!targetCard || !currentIdentity) return;
-    const phrase = currentIdentity.phrase || "";
-    if (!phrase) return;
-    const effectiveRevealed = isPreview ? true : Boolean(isRevealed);
-    const idEl = targetCard.querySelector(".passport-member-id");
-    if (idEl) {
-      const nextText = effectiveRevealed ? phrase : maskPassphrase(phrase);
-      if (idEl.textContent !== nextText) {
-        idEl.textContent = nextText;
-      }
-    }
-    const revealBtn = targetCard.querySelector("[data-passport-reveal]");
-    if (revealBtn) {
-      revealBtn.setAttribute(
-        "aria-pressed",
-        effectiveRevealed ? "true" : "false",
-      );
-      const nextLabel = effectiveRevealed ? "Hide" : "Reveal";
-      if (revealBtn.textContent !== nextLabel) {
-        revealBtn.textContent = nextLabel;
-      }
-    }
-    if (effectiveRevealed) {
-      targetCard.setAttribute("data-passport-phrase", phrase);
-      targetCard.removeAttribute("data-passport-masked");
+  // Preview cards carry ZERO QR. Unlocked cards encode the 4-word passkey locally.
+  $: passportSyncUrl =
+    !isPreview && effectivePhrase ? buildDeviceSyncUrl(effectivePhrase) : "";
+
+  $: if (passportSyncUrl !== previousQrUrl) {
+    previousQrUrl = passportSyncUrl;
+    if (!passportSyncUrl) {
+      passportQrImageUrl = "";
     } else {
-      targetCard.removeAttribute("data-passport-phrase");
-      targetCard.setAttribute("data-passport-masked", "true");
+      const targetUrl = passportSyncUrl;
+      renderQrDataUrl(targetUrl, { size: 256 })
+        .then((dataUrl) => {
+          if (previousQrUrl === targetUrl) {
+            passportQrImageUrl = dataUrl;
+          }
+        })
+        .catch((error) => {
+          console.warn("[MembershipCard] Local QR render failed:", error);
+          if (previousQrUrl === targetUrl) {
+            passportQrImageUrl = "";
+          }
+        });
     }
   }
 
-  function applyActiveSkin(targetCard, nextSkin, nextAvatarUri) {
-    if (!targetCard || !nextSkin) return;
-    targetCard.setAttribute("style", cardStyleFor(nextSkin));
-    writePointerVars(mouseX, mouseY);
-    targetCard.style.setProperty("--hovered", isHovered ? "1" : "0");
-    targetCard.dataset.palette = nextSkin.palette.name;
-    targetCard.dataset.holo = nextSkin.choices.holo;
-    targetCard.dataset.frame = nextSkin.choices.frame;
-    targetCard.dataset.texture = nextSkin.choices.texture;
-    targetCard.dataset.type = nextSkin.choices.type;
-    targetCard.dataset.avatar = nextSkin.avatarStyle;
-    const avatarImg = targetCard.querySelector(".avatar-img");
-    if (
-      avatarImg &&
-      nextAvatarUri &&
-      avatarImg.getAttribute("src") !== nextAvatarUri
-    ) {
-      avatarImg.setAttribute("src", nextAvatarUri);
-    }
-  }
-
-  function writePointerVars(x, y) {
-    if (!cardEl) return;
-    const s = cardEl.style;
-    s.setProperty("--mx", `${x}%`);
-    s.setProperty("--my", `${y}%`);
-    s.setProperty("--pointer-x", `${x}%`);
-    s.setProperty("--pointer-y", `${y}%`);
-    s.setProperty("--bg-x", `${50 + (x - 50) * 0.5}%`);
-    s.setProperty("--bg-y", `${50 + (y - 50) * 0.5}%`);
-    s.setProperty(
-      "--from-center",
-      `${clamp(Math.hypot(y - 50, x - 50) / 50, 0, 1)}`,
-    );
-  }
-
-  function commitPointer() {
-    rafId = null;
-    mouseX = pendingX;
-    mouseY = pendingY;
-    writePointerVars(mouseX, mouseY);
-  }
-
-  function schedulePointer(x, y) {
-    pendingX = clamp(x);
-    pendingY = clamp(y);
-    if (rafId === null && typeof requestAnimationFrame === "function") {
-      rafId = requestAnimationFrame(commitPointer);
-    }
-  }
-
-  function handlePointerMove(e) {
-    if (!cardEl || reducedMotion || e.pointerType !== "mouse") return;
-    const rect = cardEl.getBoundingClientRect();
-    schedulePointer(
-      ((e.clientX - rect.left) / rect.width) * 100,
-      ((e.clientY - rect.top) / rect.height) * 100,
-    );
-  }
-
-  function handlePointerEnter(e) {
-    isHovered = !reducedMotion && e.pointerType === "mouse";
-    if (cardEl) cardEl.style.setProperty("--hovered", isHovered ? "1" : "0");
-  }
-
-  function settleToCenter() {
-    isHovered = false;
-    if (cardEl) cardEl.style.setProperty("--hovered", "0");
-    schedulePointer(50, 50);
-  }
-
-  function syncCard() {
-    const next = hostEl?.querySelector(".passport-card") || null;
-    if (next !== cardEl) {
-      if (cardEl) {
-        cardEl.removeEventListener("pointermove", handlePointerMove);
-        cardEl.removeEventListener("pointerenter", handlePointerEnter);
-        cardEl.removeEventListener("pointerleave", settleToCenter);
-      }
-      cardEl = next;
-      if (cardEl) {
-        cardEl.addEventListener("pointermove", handlePointerMove);
-        cardEl.addEventListener("pointerenter", handlePointerEnter);
-        cardEl.addEventListener("pointerleave", settleToCenter);
-        writePointerVars(mouseX, mouseY);
-      }
-    }
-    avatarInputEl = hostEl?.querySelector(".avatar-input") || null;
-    if (cardEl) {
-      applyActiveSkin(cardEl, activeSkin, activeAvatarUri);
-      applyRevealState(cardEl, revealed, identity);
-      cardEl.classList.toggle("is-squishing", isSquishing);
-      cardEl.classList.toggle("is-copied", idCopied);
-      cardEl.style.setProperty("--hovered", isHovered ? "1" : "0");
-    }
-  }
-
-  afterUpdate(syncCard);
-
-  // These live outside the markup so copying, squishing, revealing, and
-  // skin-shuffling never re-render {@html markup}.
-  $: if (cardEl) applyActiveSkin(cardEl, activeSkin, activeAvatarUri);
-  $: if (cardEl) applyRevealState(cardEl, revealed, identity);
-  $: if (cardEl) cardEl.classList.toggle("is-copied", idCopied);
-  $: if (cardEl) cardEl.classList.toggle("is-squishing", isSquishing);
+  $: controller?.update({
+    identity,
+    cardSeed,
+    skinName,
+    appName: "ZipList",
+    appSlug: "ziplist",
+    isPreview,
+    avatarUri: !isPreview && customAvatarUri ? customAvatarUri : "",
+    customAvatar: Boolean(!isPreview && customAvatarUri),
+    qrImageUrl: isPreview ? "" : passportQrImageUrl,
+    termLabel,
+    statusLabel,
+    stamps,
+  });
 
   function refreshStoredCode() {
     storedPassportCode = readStoredSupporterCode();
   }
 
-  onMount(() => {
-    refreshStoredCode();
-    customAvatarUri = readCustomPassportAvatar(undefined, AVATAR_KEY);
-    reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (typeof window !== "undefined") {
-      window.addEventListener("ziplist-passport-changed", refreshStoredCode);
-    }
-    return cleanup;
-  });
-
-  function cleanup() {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("ziplist-passport-changed", refreshStoredCode);
-    }
-    if (rafId !== null && typeof cancelAnimationFrame === "function")
-      cancelAnimationFrame(rafId);
-    if (squishTimer) clearTimeout(squishTimer);
-    if (idCopiedTimer) clearTimeout(idCopiedTimer);
-    if (revealTimer) clearTimeout(revealTimer);
-    if (qrTimer) clearTimeout(qrTimer);
-    if (cardEl) {
-      cardEl.removeEventListener("pointermove", handlePointerMove);
-      cardEl.removeEventListener("pointerenter", handlePointerEnter);
-      cardEl.removeEventListener("pointerleave", settleToCenter);
-    }
-  }
-
-  function cycleSkin() {
-    shuffleSeed = (shuffleSeed + 1) % 50;
-    soundService?.play?.("bloom") || soundService?.select?.();
-    hapticService?.impact?.("light") || hapticService?.selection?.();
-    tapBurstKey += 1;
-    showTapBurst = true;
-    isSquishing = true;
-    if (squishTimer) clearTimeout(squishTimer);
-    squishTimer = setTimeout(() => {
-      isSquishing = false;
-    }, 360);
-  }
-
-  async function handleCopyCode() {
-    if (isPreview) return;
-    const toCopy =
-      identity.phrase || effectivePassportCode || identity.memberId;
-    if (!toCopy) return;
-    // Flash-reveal the 4 words briefly when copying from a masked card so the
-    // holder sees what landed on the clipboard instead of staring at dots.
-    if (!revealed && identity.phrase) {
-      revealed = true;
-      if (revealTimer) clearTimeout(revealTimer);
-      revealTimer = setTimeout(() => {
-        revealed = false;
-      }, 3500);
-    }
-    const success = await copyTextToClipboard(toCopy);
+  async function handleCopyPhrase(phrase) {
+    const success = await copyTextToClipboard(phrase);
     if (success) {
-      idCopied = true;
       soundService?.copySuccess?.({ force: true });
       hapticService?.notification?.("success") ||
         hapticService?.impact?.("medium");
-      if (idCopiedTimer) clearTimeout(idCopiedTimer);
-      idCopiedTimer = setTimeout(() => {
-        idCopied = false;
-      }, 2200);
       window.dispatchEvent(
         new CustomEvent("ziplist:toast", {
           detail: { message: "4-word passkey copied", type: "success" },
         }),
       );
-    } else {
-      soundService?.locked?.();
-      window.dispatchEvent(
-        new CustomEvent("ziplist:toast", {
-          detail: {
-            message: "Copy unavailable — select passkey manually",
-            type: "warning",
-          },
-        }),
-      );
+      return true;
     }
+    soundService?.locked?.();
+    window.dispatchEvent(
+      new CustomEvent("ziplist:toast", {
+        detail: {
+          message: "Copy unavailable — select passkey manually",
+          type: "warning",
+        },
+      }),
+    );
+    return false;
   }
 
-  function handleAvatarClick() {
-    if (isPreview) return;
-    avatarInputEl?.click();
-  }
-
-  async function handleAvatarFileChange(input) {
-    const file = input?.files?.[0];
-    if (input) input.value = "";
-    if (!file) return;
+  async function handleAvatarFile(file) {
     try {
       const dataUri = await compressAvatarImageFile(file, 128);
       customAvatarUri = saveCustomPassportAvatar(
@@ -392,7 +210,7 @@
     }
   }
 
-  function handleResetAvatar() {
+  function handleAvatarReset() {
     clearCustomPassportAvatar(undefined, AVATAR_KEY);
     customAvatarUri = "";
     window.dispatchEvent(new CustomEvent("ziplist-passport-avatar-changed"));
@@ -400,108 +218,63 @@
     hapticService?.impact?.("light") || hapticService?.selection?.();
   }
 
-  function toggleReveal() {
-    if (isPreview) return;
-    revealed = !revealed;
-    soundService?.select?.();
-    hapticService?.impact?.("light") || hapticService?.selection?.();
-    if (revealTimer) clearTimeout(revealTimer);
-    if (revealed) {
-      revealTimer = setTimeout(() => {
-        revealed = false;
-      }, 8000);
-    }
-  }
+  onMount(() => {
+    refreshStoredCode();
+    customAvatarUri = readCustomPassportAvatar(undefined, AVATAR_KEY);
+    window.addEventListener("ziplist-passport-changed", refreshStoredCode);
 
-  function toggleQr() {
-    if (isPreview) return;
-    showQr = !showQr;
-    if (qrTimer) clearTimeout(qrTimer);
-    if (showQr) {
-      qrTimer = setTimeout(() => {
-        showQr = false;
-      }, 60000);
-    }
-  }
+    controller = mountPassportCard(
+      hostEl,
+      {
+        identity,
+        cardSeed,
+        skinName,
+        appName: "ZipList",
+        appSlug: "ziplist",
+        isPreview,
+        avatarUri: !isPreview && customAvatarUri ? customAvatarUri : "",
+        customAvatar: Boolean(!isPreview && customAvatarUri),
+        qrImageUrl: isPreview ? "" : passportQrImageUrl,
+        termLabel,
+        statusLabel,
+        stamps,
+      },
+      {
+        resolveAvatar,
+        onCopy: handleCopyPhrase,
+        onShuffle({ cardEl }) {
+          soundService?.play?.("bloom") || soundService?.select?.();
+          hapticService?.impact?.("light") || hapticService?.selection?.();
+          burstTargetEl = cardEl;
+          tapBurstKey += 1;
+          showTapBurst = true;
+        },
+        onFlip() {
+          soundService?.select?.();
+          hapticService?.impact?.("light") || hapticService?.selection?.();
+        },
+        onAvatarFile: handleAvatarFile,
+        onAvatarReset: handleAvatarReset,
+      },
+    );
 
-  function handleClick(e) {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    if (target.closest(".avatar-reset")) {
-      e.stopPropagation();
-      handleResetAvatar();
-      return;
-    }
-    if (target.closest(".avatar-chip")) {
-      e.stopPropagation();
-      handleAvatarClick();
-      return;
-    }
-    if (target.closest(".avatar-input")) return;
-    if (target.closest("[data-passport-qr-toggle]")) {
-      e.stopPropagation();
-      toggleQr();
-      return;
-    }
-    if (target.closest("[data-passport-reveal]")) {
-      e.stopPropagation();
-      toggleReveal();
-      return;
-    }
-    // The QR stamp is an anchor on active cards; let it navigate.
-    if (!isPreview && passportSyncUrl && target.closest(".passport-qr-stamp"))
-      return;
-    if (target.closest(".passport-id-chip")) {
-      e.stopPropagation();
-      handleCopyCode();
-      return;
-    }
-    cycleSkin();
-  }
-
-  function handleChange(e) {
-    const target = e.target;
-    if (target instanceof Element && target.matches(".avatar-input")) {
-      handleAvatarFileChange(target);
-    }
-  }
-
-  function handleKeydown(e) {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    if (target.matches("[data-passport-qr-toggle]")) {
-      e.preventDefault();
-      toggleQr();
-    } else if (target.matches("[data-passport-reveal]")) {
-      e.preventDefault();
-      toggleReveal();
-    } else if (target.matches(".passport-id-chip")) {
-      e.preventDefault();
-      handleCopyCode();
-    } else if (target.matches(".passport-card")) {
-      e.preventDefault();
-      cycleSkin();
-    }
-  }
+    return () => {
+      window.removeEventListener("ziplist-passport-changed", refreshStoredCode);
+      controller?.destroy();
+      controller = null;
+    };
+  });
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  bind:this={hostEl}
-  style="display: contents"
-  on:click={handleClick}
-  on:change={handleChange}
-  on:keydown={handleKeydown}
->
+<div bind:this={hostEl} class="passport-card-host" style="display: contents">
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-  {@html markup}
+  {@html initialMarkup}
 </div>
 
 {#if showTapBurst}
   {#key tapBurstKey}
     <Confetti
-      targetSelector={cardEl}
+      targetSelector={burstTargetEl}
       kind="confetti"
       particleCount={14}
       duration={1200}
@@ -509,17 +282,3 @@
     />
   {/key}
 {/if}
-
-<style>
-  /* Keep the Reveal pill easy to tap without bleeding an overlapping
-     negative-inset hitbox onto the passkey line below. */
-  :global(.passport-reveal-btn) {
-    position: relative;
-    z-index: 4;
-    padding: 0.25rem 0.55rem;
-    min-height: 22px;
-    font-size: 9.5px;
-    border-radius: 0.35rem;
-    touch-action: manipulation;
-  }
-</style>
