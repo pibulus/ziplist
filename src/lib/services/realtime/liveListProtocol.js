@@ -172,6 +172,22 @@ function sanitizeLiveItem(item, index) {
     if (subItems.length) sanitized.subItems = subItems;
   }
 
+  // Preserve per-parent sub-item deletion tombstones so deleted steps never
+  // resurrect as zombies when merging across devices or live peers.
+  if (isRecord(item.deletedSubItemIds)) {
+    const cleanSubTombstones = {};
+    let count = 0;
+    for (const [subId, ts] of Object.entries(item.deletedSubItemIds)) {
+      if (count >= 50) break;
+      const cleanId = normalizeString(subId, LIVE_LIST_LIMITS.MAX_ID_LENGTH);
+      if (cleanId && typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+        cleanSubTombstones[cleanId] = ts;
+        count += 1;
+      }
+    }
+    if (count > 0) sanitized.deletedSubItemIds = cleanSubTombstones;
+  }
+
   return sanitized;
 }
 
@@ -230,12 +246,16 @@ export function touchLiveRoomMetadata(input = {}) {
   const now = new Date().toISOString();
   const tier = normalizeLiveRoomTier(input.tier);
 
+  // Preserve an explicit stored expiresAt (e.g. a 24h room chosen by the host)
+  // instead of overwriting it with the tier default on every join/update.
   return createLiveRoomMetadata({
     ...input,
     tier,
     updatedAt: now,
     lastActiveAt: now,
-    expiresAt: new Date(Date.now() + getRoomTtlMs(tier)).toISOString(),
+    ...(input.expiresAt
+      ? { expiresAt: input.expiresAt }
+      : { expiresAt: new Date(Date.now() + getRoomTtlMs(tier)).toISOString() }),
   });
 }
 
@@ -278,6 +298,21 @@ export function sanitizeLiveListData(input) {
     LIVE_LIST_LIMITS.MAX_COLOR_VALUE_LENGTH,
   );
 
+  let deletedItemIds;
+  if (isRecord(input.deletedItemIds)) {
+    const cleanDeleted = {};
+    let count = 0;
+    for (const [itemId, ts] of Object.entries(input.deletedItemIds)) {
+      if (count >= 200) break;
+      const cleanId = normalizeString(itemId, LIVE_LIST_LIMITS.MAX_ID_LENGTH);
+      if (cleanId && typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+        cleanDeleted[cleanId] = ts;
+        count += 1;
+      }
+    }
+    if (count > 0) deletedItemIds = cleanDeleted;
+  }
+
   return {
     id,
     name,
@@ -291,6 +326,7 @@ export function sanitizeLiveListData(input) {
         ? glow
         : undefined,
     items,
+    ...(deletedItemIds ? { deletedItemIds } : {}),
     createdAt,
     updatedAt,
   };

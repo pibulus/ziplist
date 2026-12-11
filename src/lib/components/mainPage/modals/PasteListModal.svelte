@@ -157,7 +157,7 @@
     background: #fffef7 !important;
     color: #1e1714;
     font-family: "Space Mono", monospace;
-    font-size: 0.9rem;
+    font-size: 1rem;
     font-weight: 700;
     line-height: 1.45;
     resize: vertical;

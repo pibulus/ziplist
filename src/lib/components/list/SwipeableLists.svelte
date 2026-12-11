@@ -406,6 +406,7 @@
   $: tilt = prefersReducedMotion ? 0 : Math.max(-1.3, Math.min(1.3, v * 0.004));
   function handleGlobalKeydown(e) {
     if (e.key === "Escape" && sharedPopoverOpen) {
+      if (e.target?.closest?.("input, textarea")) return;
       e.preventDefault();
       closeSharedPopover();
       sharedTriggerEl?.focus?.();
@@ -435,7 +436,7 @@
   $: useSharedPopover =
     $savedSharedLists.length > 2 ||
     (isNarrowViewport && $savedSharedLists.length >= 2);
-  $: if ($savedSharedLists.length === 0 && sharedPopoverOpen) {
+  $: if ((!useSharedPopover || $savedSharedLists.length === 0) && sharedPopoverOpen) {
     closeSharedPopover();
   }
 
@@ -489,6 +490,19 @@
     if (
       sharedPopoverEl?.contains(event.target) ||
       sharedTriggerEl?.contains(event.target)
+    ) {
+      return;
+    }
+    closeSharedPopover();
+  }
+
+  function handleSharedPopoverFocusOut(event) {
+    if (!sharedPopoverOpen) return;
+    const nextTarget = event.relatedTarget;
+    if (
+      nextTarget &&
+      (sharedPopoverEl?.contains(nextTarget) ||
+        sharedTriggerEl?.contains(nextTarget))
     ) {
       return;
     }
@@ -685,6 +699,7 @@
       role="menu"
       aria-label="Shared with me"
       style="top: {sharedPopoverPos.top}px; left: {sharedPopoverPos.left}px;"
+      on:focusout={handleSharedPopoverFocusOut}
       transition:fade={{ duration: 130 }}
     >
       <div class="dock-shared-popover-title">Shared with me</div>

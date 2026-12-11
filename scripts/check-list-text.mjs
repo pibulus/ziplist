@@ -114,6 +114,26 @@ assert.equal(colonIndented.items.length, 1);
 assert.equal(colonIndented.items[0].text, "Audio gear");
 assert.equal(colonIndented.items[0].subItems.length, 2);
 
+// M14: Markdown headings strip cleanly and non-indented trailing-colon titles drop the colon
+const mdHeading = splitPastedList("# Shopping\n- milk\n- eggs");
+assert.equal(mdHeading.name, "Shopping");
+assert.deepEqual(
+  mdHeading.items.map((i) => i.text),
+  ["milk", "eggs"],
+);
+
+const colonTitle = splitPastedList("Shopping:\n- milk\n- eggs");
+assert.equal(colonTitle.name, "Shopping");
+assert.deepEqual(
+  colonTitle.items.map((i) => i.text),
+  ["milk", "eggs"],
+);
+
+const mdInlineNested = textToItems("# Groceries: milk, eggs, bread");
+assert.equal(mdInlineNested.length, 1);
+assert.equal(mdInlineNested[0].text, "Groceries");
+assert.equal(mdInlineNested[0].subItems.length, 3);
+
 console.log("✓ list text checks passed");
 console.log(
   listToText(list)

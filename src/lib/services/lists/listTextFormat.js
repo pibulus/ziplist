@@ -62,12 +62,32 @@ export function parseParentWithSteps(raw) {
   };
 }
 
+function clipGraphemes(text, maxGraphemes) {
+  if (!text) return "";
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const parts = [];
+    let count = 0;
+    for (const { segment } of seg.segment(text)) {
+      if (count >= maxGraphemes) break;
+      parts.push(segment);
+      count += 1;
+    }
+    return parts.join("");
+  }
+  return Array.from(text).slice(0, maxGraphemes).join("");
+}
+
 function parseLineContent(rawLine) {
   let line = rawLine.trim();
   if (!line) return null;
 
   // Strip a leading bullet or numbering: -, *, •, –, 1., 1)
   line = line.replace(/^([-*•–—]|\d+[.)])\s+/, "");
+
+  // Strip Markdown headings (# Title, ### Subheading) while leaving ZipList's
+  // own "## Section" divider syntax intact.
+  line = line.replace(/^(?:#(?!#)|#{3,6})\s+/, "");
 
   // Checkbox state, if the line carries one.
   let checked = false;
@@ -157,7 +177,7 @@ export function splitPastedList(text) {
 
   const firstTrimmed = lines[0].trim();
   const secondIsIndented = /^(?:\t| {2,})/.test(lines[1]);
-  if (secondIsIndented || firstTrimmed.endsWith(":")) {
+  if (secondIsIndented) {
     return { name: "", items: textToItems(text) };
   }
 
@@ -167,10 +187,16 @@ export function splitPastedList(text) {
     .some((l) => /^([-*•–—]|\d+[.)]|\[)/.test(l.trim()));
 
   if (!firstLooksLikeItem && restAreItems) {
-    return {
-      name: firstTrimmed.slice(0, 60),
-      items: textToItems(lines.slice(1).join("\n")),
-    };
+    const cleanTitle = firstTrimmed
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/:+$/, "")
+      .trim();
+    if (cleanTitle) {
+      return {
+        name: clipGraphemes(cleanTitle, 60),
+        items: textToItems(lines.slice(1).join("\n")),
+      };
+    }
   }
   return { name: "", items: textToItems(text) };
 }

@@ -60,6 +60,26 @@ assert.equal(normalizeItemText("-> Pink List"), "→ Pink List");
 assert.equal(normalizeItemText("- milk"), "Milk");
 assert.equal(normalizeItemText("## Produce"), "## Produce");
 
+// M13: Decimal-leading items must NEVER be mutilated as numbered lists
+assert.equal(normalizeItemText("1.5 litres of milk"), "1.5 litres of milk");
+assert.equal(normalizeItemText("2.5kg flour"), "2.5kg flour");
+assert.equal(normalizeItemText("3.14 pie crust"), "3.14 pie crust");
+assert.equal(normalizeItemText("1. First item"), "First item");
+assert.equal(
+  normalizeItemText("And iron tablets", { stripConjunction: false }),
+  "And iron tablets",
+);
+
+// L6: Grapheme-safe truncation never leaves lone surrogates
+const emojiHeavy = "🎸".repeat(300);
+const clipped = normalizeItemText(emojiHeavy);
+assert.ok(clipped.endsWith("..."));
+assert.equal(
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(clipped),
+  false,
+  "clipped text must not end with an unpaired surrogate",
+);
+
 console.log(
-  "✓ item text: tidies plain entries, leaves iPhone/eBay/pH/iOS alone, preserves --- and ->",
+  "✓ item text: tidies plain entries, leaves iPhone/eBay/pH/iOS & decimals alone, preserves --- and ->",
 );

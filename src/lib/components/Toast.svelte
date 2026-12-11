@@ -6,6 +6,7 @@
   import {
     activeToast,
     ctaToastHosts,
+    dialogOpen,
     dismissToast,
     ensureToastListener,
   } from "$lib/services/infrastructure/toastStore";
@@ -25,20 +26,33 @@
   // (e.g. list-first compact corner mic, /about, or while a <dialog> covers the CTA).
   // Strictly single-slot and anchored cleanly at bottom-center — never over the mascot.
   $: shouldRenderFallback =
-    Boolean($activeToast) &&
-    ($ctaToastHosts === 0 || Boolean($activeToast?.overDialog));
+    Boolean($activeToast) && ($ctaToastHosts === 0 || $dialogOpen);
 
   $: accentColor = $activeList?.primaryColor || "";
 
-  $: if (
-    shouldRenderFallback &&
-    toastContainer &&
-    typeof toastContainer.showPopover === "function"
-  ) {
-    try {
-      toastContainer.showPopover();
-    } catch {
-      // Popover already showing or unsupported
+  // Re-top the manual popover whenever fallback visibility or active toast/dialog
+  // changes so it ALWAYS paints above any freshly opened native <dialog>, and
+  // hide it cleanly when not needed.
+  $: if (toastContainer) {
+    if (shouldRenderFallback && $activeToast) {
+      if (typeof toastContainer.showPopover === "function") {
+        try {
+          if (toastContainer.matches?.(":popover-open")) {
+            toastContainer.hidePopover();
+          }
+          toastContainer.showPopover();
+        } catch {
+          // Popover unsupported or disconnected
+        }
+      }
+    } else if (typeof toastContainer.hidePopover === "function") {
+      try {
+        if (toastContainer.matches?.(":popover-open")) {
+          toastContainer.hidePopover();
+        }
+      } catch {
+        // Already hidden
+      }
     }
   }
 
@@ -53,13 +67,6 @@
 
   onMount(() => {
     ensureToastListener();
-    if (toastContainer && typeof toastContainer.showPopover === "function") {
-      try {
-        toastContainer.showPopover();
-      } catch {
-        // Ignore
-      }
-    }
   });
 </script>
 
@@ -213,8 +220,8 @@
 
   .toast-action-btn {
     flex-shrink: 0;
-    min-height: 32px;
-    padding: 0.2rem 0.65rem;
+    min-height: 44px;
+    padding: 0.35rem 0.85rem;
     border-radius: 9999px;
     border: 1.5px solid #1e1714;
     background: #fffef7;

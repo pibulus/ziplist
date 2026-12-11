@@ -109,6 +109,30 @@
     }
   }
 
+  function handleSubInputPaste(event) {
+    const raw = event?.clipboardData?.getData?.("text/plain") || "";
+    if (!raw || !/[\r\n]/.test(raw)) return;
+    const lines = raw
+      .split(/\r?\n/)
+      .map((line) =>
+        line
+          .trim()
+          .replace(/^([-*•–—]|\d+[.)])\s+/, "")
+          .replace(/^\[( |x|X|✓)\]\s*/, "")
+          .trim(),
+      )
+      .filter(Boolean);
+    if (lines.length < 2) return;
+    event.preventDefault();
+    const prefix = subDraftText.trim();
+    const entries = prefix ? [`${prefix} ${lines[0]}`, ...lines.slice(1)] : lines;
+    for (const line of entries) {
+      const ok = onAddSubItem(item.id, line);
+      if (ok === false) break;
+    }
+    subDraftText = "";
+  }
+
   let showMoveTargets = false;
   $: if (!isMoving) showMoveTargets = false;
 
@@ -754,6 +778,7 @@
         placeholder="Add step..."
         aria-label={`Add a step to ${item.text}`}
         on:keydown={handleSubInputKeydown}
+        on:paste={handleSubInputPaste}
         on:blur={handleSubInputBlur}
       />
     </div>

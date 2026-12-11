@@ -27,6 +27,10 @@ import {
   sanitizeLiveListData,
 } from "./liveListProtocol.js";
 import {
+  mergeSingleItem,
+  mergeTombstones,
+} from "../lists/listMergeService.js";
+import {
   getLiveActivityStore,
   cleanupLiveActivityStore,
 } from "./liveActivityStore.js";
@@ -115,13 +119,116 @@ function withRemoteSync(listId, callback) {
   }
 }
 
-function upsertLiveList(listId, roomId, listData) {
-  if (!listData) return;
+function getItemStamp(item) {
+  if (!item) return 0;
+  let ts = typeof item.updatedAt === "number" ? item.updatedAt : 0;
+  if (typeof item.checkedAt === "number" && item.checkedAt > ts) {
+    ts = item.checkedAt;
+  }
+  const comp = Date.parse(item.completedAt) || 0;
+  if (comp > ts) ts = comp;
+  if (Array.isArray(item.subItems)) {
+    for (const s of item.subItems) {
+      if (typeof s?.updatedAt === "number" && s.updatedAt > ts) {
+        ts = s.updatedAt;
+      }
+    }
+  }
+  return ts;
+}
+
+function mergeIncomingLiveSnapshot(existing, incoming) {
+  const mergedDeletedItemIds = mergeTombstones(
+    existing.deletedItemIds,
+    incoming.deletedItemIds,
+  );
+  const incomingUpdatedMs = getTimestamp(incoming.updatedAt);
+  const existingById = new Map((existing.items || []).map((i) => [i.id, i]));
+  const incomingIds = new Set();
+  const mergedItems = [];
+  let retainedNewerLocalState = false;
+
+  // Preserve incoming order (so remote drag-reorder & shuffle win immediately),
+  // while field/sub-item merging shared items so concurrent toggles never clobber.
+  for (const incomingItem of incoming.items || []) {
+    if (!incomingItem?.id) continue;
+    incomingIds.add(incomingItem.id);
+    const deletedAt = mergedDeletedItemIds[incomingItem.id] || 0;
+    const localItem = existingById.get(incomingItem.id);
+    const latestActive = Math.max(
+      getItemStamp(localItem),
+      getItemStamp(incomingItem),
+    );
+    if (deletedAt > 0 && deletedAt >= latestActive) {
+      retainedNewerLocalState = true;
+      continue;
+    }
+
+    if (localItem) {
+      const merged = mergeSingleItem(localItem, incomingItem);
+      if (JSON.stringify(merged) !== JSON.stringify(incomingItem)) {
+        // Check if merge kept any local-only or strictly newer local state
+        if (
+          getItemStamp(merged) > getItemStamp(incomingItem) ||
+          (merged.subItems?.length || 0) !== (incomingItem.subItems?.length || 0) ||
+          (merged.subItems || []).some((ms) => {
+            const incSub = (incomingItem.subItems || []).find((s) => s.id === ms.id);
+            return !incSub || ms.done !== incSub.done || ms.text !== incSub.text;
+          }) ||
+          merged.checked !== incomingItem.checked ||
+          merged.text !== incomingItem.text
+        ) {
+          retainedNewerLocalState = true;
+        }
+      }
+      mergedItems.push(merged);
+    } else {
+      mergedItems.push(incomingItem);
+    }
+  }
+
+  // Keep local-only items ONLY if they are newer than the peer's snapshot and
+  // not tombstoned — intentional peer deletions from both new and legacy clients win.
+  for (const localItem of existing.items || []) {
+    if (!localItem?.id || incomingIds.has(localItem.id)) continue;
+    const deletedAt = mergedDeletedItemIds[localItem.id] || 0;
+    const localStamp = getItemStamp(localItem);
+    if (deletedAt > 0 && deletedAt >= localStamp) continue;
+    if (localStamp > incomingUpdatedMs) {
+      mergedItems.push(localItem);
+      retainedNewerLocalState = true;
+    }
+  }
+
+  return {
+    mergedList: {
+      ...incoming,
+      items: mergedItems,
+      deletedItemIds: mergedDeletedItemIds,
+      updatedAt: retainedNewerLocalState
+        ? new Date(Math.max(Date.now(), incomingUpdatedMs + 1)).toISOString()
+        : incoming.updatedAt,
+    },
+    retainedNewerLocalState,
+  };
+}
+
+function upsertLiveList(listId, roomId, listData, options = {}) {
+  if (!listData) return false;
 
   const existing = getListSnapshot(listId);
+  let nextData = listData;
+  let retainedNewerLocalState = false;
+
+  if (options.merge && existing && Array.isArray(existing.items) && existing.items.length > 0) {
+    const merged = mergeIncomingLiveSnapshot(existing, listData);
+    nextData = merged.mergedList;
+    retainedNewerLocalState = merged.retainedNewerLocalState;
+  }
+
   listsStore.upsertList(
     {
-      ...listData,
+      ...nextData,
       id: listId,
       liveRoomId: roomId,
       isLive: true,
@@ -133,6 +240,8 @@ function upsertLiveList(listId, roomId, listData) {
     },
     listId,
   );
+
+  return retainedNewerLocalState;
 }
 
 function sendListSnapshot(listId, socket) {
@@ -206,9 +315,25 @@ export async function makeLive(
   );
   await connectToLive(listId, roomId, password);
 
+  const cleanPassword =
+    typeof password === "string" && password.trim() ? password.trim() : null;
+  const current = getListSnapshot(listId);
+  if (current) {
+    listsStore.upsertList(
+      {
+        ...current,
+        liveRoomId: roomId,
+        isLive: true,
+        livePasscode: cleanPassword || undefined,
+        liveLifespan: lifespan || undefined,
+      },
+      listId,
+    );
+  }
+
   return {
     roomId,
-    shareUrl: generateShareUrl(roomId, password),
+    shareUrl: generateShareUrl(roomId, cleanPassword),
   };
 }
 
@@ -248,6 +373,9 @@ export async function startPhraseSync(
     );
   }
 
+  // Deliberately omit ?pwd= from phrase share URLs so passcode-gated rooms
+  // actually require guests to enter the passcode (shared separately via the
+  // Live Room modal's passcode chip) instead of leaking credentials in the URL.
   return {
     phrase,
     roomId,
@@ -383,7 +511,15 @@ export async function connectToLive(listId, roomId, password = null) {
               case LIVE_MESSAGE_TYPES.LIST_UPDATE: {
                 const safeData = sanitizeLiveListData(message.data);
                 if (safeData) {
-                  upsertLiveList(listId, roomId, safeData);
+                  const shouldReconcileBroadcast = upsertLiveList(
+                    listId,
+                    roomId,
+                    safeData,
+                    { merge: true },
+                  );
+                  if (shouldReconcileBroadcast) {
+                    sendListSnapshot(listId, socket);
+                  }
                 }
                 break;
               }
@@ -698,7 +834,11 @@ export async function resumeLive(listId) {
     // upserted when you opened someone's share link) is just a husk once its
     // room dies — delete it, or every share link ever opened piles up as a
     // dead clone of the owner's list in the carousel.
-    if (error?.code === "room_expired" || error?.code === "room_not_found") {
+    if (
+      error?.code === "room_expired" ||
+      error?.code === "room_not_found" ||
+      error?.code === "wrong_password"
+    ) {
       if (listId.startsWith("live_")) {
         listsStore.deleteList(listId);
       } else {
@@ -714,7 +854,11 @@ export async function resumeLive(listId) {
           listId,
         );
       }
-      announceLiveNotice(error.message || "That live room has popped.");
+      announceLiveNotice(
+        error?.code === "wrong_password"
+          ? "That live room's passcode no longer matched — switched back to local."
+          : error.message || "That live room has popped.",
+      );
     }
     return false;
   }

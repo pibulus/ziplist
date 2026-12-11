@@ -16,6 +16,7 @@
     soundService,
     hapticService,
     activeToast,
+    dialogOpen,
     dismissToast,
     registerCtaToastHost,
   } from "$lib/services/infrastructure";
@@ -57,7 +58,7 @@
     !recording &&
     !transcribing &&
     $activeToast &&
-    !$activeToast.overDialog
+    !$dialogOpen
       ? $activeToast
       : null;
 

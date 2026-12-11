@@ -7,7 +7,9 @@ import { extractTags, normalizeTags } from "./itemTags.js";
 import { ensureDurableStorage } from "../infrastructure/durableStorage.js";
 import {
   mergeCollections,
+  mergeTombstones,
   pruneStaleTombstones,
+  reconcileSubItemCheckState,
   stampItemChanges,
 } from "./listMergeService.js";
 import {
@@ -209,21 +211,48 @@ function normalizeFreeformText(text) {
     .replace(/\u00a0/g, " ");
 }
 
-function normalizeItemText(text) {
+function clipTextByGraphemes(text, maxGraphemes) {
+  if (!text) return "";
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const parts = [];
+    let count = 0;
+    for (const { segment } of seg.segment(text)) {
+      if (count >= maxGraphemes) break;
+      parts.push(segment);
+      count += 1;
+    }
+    return parts.join("");
+  }
+  return Array.from(text).slice(0, maxGraphemes).join("");
+}
+
+function countGraphemes(text) {
+  if (!text) return 0;
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    return Array.from(seg.segment(text)).length;
+  }
+  return Array.from(text).length;
+}
+
+function normalizeItemText(text, options = {}) {
+  const { stripConjunction = true } = options;
   const raw = normalizeFreeformText(text).replace(/\s+/g, " ").trim();
   if (raw === "---") return "---";
-  const normalized = raw
+  let normalized = raw
     .replace(/^->\s+/, "→ ")
-    .replace(/^(?:[-\u2022*+]\s+|\d+[.)]\s*|\[\s*\]\s*|\[\s*x\s*\]\s*)/i, "")
-    .replace(/^["']|["']$/g, "")
-    .replace(/^(?:and|then|also)\s+/i, "")
-    .replace(/[.!?]+$/g, "")
-    .trim();
+    .replace(/^(?:[-\u2022*+]\s+|\d+[.)]\s+|\[\s*\]\s*|\[\s*x\s*\]\s*)/i, "")
+    .replace(/^["']|["']$/g, "");
+  if (stripConjunction) {
+    normalized = normalized.replace(/^(?:and|then|also)\s+/i, "");
+  }
+  normalized = normalized.replace(/[.!?]+$/g, "").trim();
   if (!normalized) return "";
 
   const clipped =
-    normalized.length > PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH
-      ? `${normalized.slice(0, PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH - 3).trim()}...`
+    countGraphemes(normalized) > PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH
+      ? `${clipTextByGraphemes(normalized, PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH - 3).trim()}...`
       : normalized;
 
   return capitalizeFirstWord(clipped);
@@ -362,7 +391,7 @@ function repaintRetiredColor(list) {
   return replacement ? { ...list, ...replacement } : list;
 }
 
-function normalizeSubItems(rawSubItems) {
+function normalizeSubItems(rawSubItems, options = {}) {
   if (!Array.isArray(rawSubItems) || rawSubItems.length === 0) {
     return undefined;
   }
@@ -372,7 +401,7 @@ function normalizeSubItems(rawSubItems) {
   for (const sub of rawSubItems) {
     if (clean.length >= 25) break;
     const rawText = typeof sub === "string" ? sub : sub?.text;
-    const text = normalizeItemText(rawText);
+    const text = normalizeItemText(rawText, options);
     if (!text) continue;
     let id =
       typeof sub === "object" && sub && typeof sub.id === "string" && sub.id
@@ -406,15 +435,26 @@ function normalizeListRecord(rawList, index = 0) {
     : items;
   const normalizedItems = migratedItems.map((item) => {
     if (!item || typeof item !== "object") return item;
-    const subItems = normalizeSubItems(item.subItems);
-    const next = {
+    const subItems = normalizeSubItems(item.subItems, {
+      stripConjunction: false,
+    });
+    const prunedSubTombstones = pruneStaleTombstones(
+      item.deletedSubItemIds || {},
+    );
+    let next = {
       ...item,
       tags: Array.isArray(item.tags) ? normalizeTags(item.tags) : [],
     };
     if (subItems) {
       next.subItems = subItems;
+      next = reconcileSubItemCheckState(next);
     } else {
       delete next.subItems;
+    }
+    if (Object.keys(prunedSubTombstones).length > 0) {
+      next.deletedSubItemIds = prunedSubTombstones;
+    } else {
+      delete next.deletedSubItemIds;
     }
     return next;
   });
@@ -1078,12 +1118,36 @@ function createListsStore() {
   }
 
   // Add multiple items to a list (or active list)
-  function addItems(items, listId = null) {
+  function addItems(items, listId = null, options = {}) {
     if (!items || !items.length) {
-      return createSuccessResult({ addedCount: 0, skippedCount: 0 });
+      return createSuccessResult({
+        addedCount: 0,
+        skippedCount: 0,
+        truncatedItemCount: 0,
+        truncatedSubCount: 0,
+        addedIds: [],
+      });
     }
 
-    let result = createSuccessResult({ addedCount: 0, skippedCount: 0 });
+    const fromPaste = Boolean(options?.fromPaste);
+    const afterItemId = options?.afterItemId ?? null;
+    const maxBatch =
+      typeof options?.maxItems === "number" && options.maxItems > 0
+        ? options.maxItems
+        : fromPaste
+          ? PRODUCT_LIMITS.MAX_IMPORT_ITEMS
+          : items.length;
+    const cappedInput = items.slice(0, maxBatch);
+    const truncatedItemCount = Math.max(0, items.length - cappedInput.length);
+    const normOpts = { stripConjunction: !fromPaste };
+
+    let result = createSuccessResult({
+      addedCount: 0,
+      skippedCount: 0,
+      truncatedItemCount,
+      truncatedSubCount: 0,
+      addedIds: [],
+    });
 
     update((state) => {
       const targetListId = listId || state.activeListId;
@@ -1099,16 +1163,23 @@ function createListsStore() {
             // checked:false meant a copy-then-paste round trip silently lost
             // everything the user had already ticked off.
             const vocab = getAllTags();
-            const dedupedEntries = items
+            let truncatedSubCount = 0;
+            const dedupedEntries = cappedInput
               .map((entry) => {
                 const raw = typeof entry === "string" ? entry : entry?.text;
                 const { text: bodyText, tags } = extractTags(raw, vocab);
-                const subItems =
-                  typeof entry === "object" && entry
-                    ? normalizeSubItems(entry.subItems)
-                    : undefined;
+                const rawSubArr =
+                  typeof entry === "object" && entry && Array.isArray(entry.subItems)
+                    ? entry.subItems
+                    : null;
+                if (rawSubArr && rawSubArr.length > 25) {
+                  truncatedSubCount += rawSubArr.length - 25;
+                }
+                const subItems = rawSubArr
+                  ? normalizeSubItems(rawSubArr, normOpts)
+                  : undefined;
                 return {
-                  text: normalizeItemText(bodyText),
+                  text: normalizeItemText(bodyText, normOpts),
                   checked:
                     typeof entry === "string" ? false : Boolean(entry?.checked),
                   tags: tags.length ? tags : normalizeTags(entry?.tags, vocab),
@@ -1127,16 +1198,19 @@ function createListsStore() {
               });
 
             const stamp = Date.now();
-            const newItems = dedupedEntries.map((entry, index) => ({
-              id: crypto.randomUUID(),
-              text: entry.text,
-              checked: entry.checked,
-              tags: entry.tags ?? [],
-              ...(entry.subItems ? { subItems: entry.subItems } : {}),
-              order: list.items.length + index, // Add order field to maintain sort order
-              addedAt: stamp + index, // entry-date sort key (index keeps batch order)
-              updatedAt: stamp + index,
-            }));
+            const newItems = dedupedEntries.map((entry, index) => {
+              const base = {
+                id: crypto.randomUUID(),
+                text: entry.text,
+                checked: entry.checked,
+                tags: entry.tags ?? [],
+                ...(entry.subItems ? { subItems: entry.subItems } : {}),
+                order: list.items.length + index, // Add order field to maintain sort order
+                addedAt: stamp + index, // entry-date sort key (index keeps batch order)
+                updatedAt: stamp + index,
+              };
+              return entry.subItems ? reconcileSubItemCheckState(base) : base;
+            });
 
             if (newItems.length === 0) {
               result = createLimitResult(
@@ -1146,7 +1220,7 @@ function createListsStore() {
               return list;
             }
 
-            const requestedCount = items.length;
+            const requestedCount = cappedInput.length;
             const skippedCount = Math.max(0, requestedCount - newItems.length);
             const nextCount = list.items.length + newItems.length;
             const longListMessage = getLongListNudge(
@@ -1156,6 +1230,9 @@ function createListsStore() {
             result = createSuccessResult({
               addedCount: newItems.length,
               skippedCount,
+              truncatedItemCount,
+              truncatedSubCount,
+              addedIds: newItems.map((i) => i.id),
               message:
                 longListMessage ||
                 (skippedCount > 0
@@ -1163,13 +1240,29 @@ function createListsStore() {
                   : ""),
             });
 
-            return {
-              ...list,
-              items: withCompletedLast(
+            let combined = null;
+            if (afterItemId !== null) {
+              const anchorIdx = list.items.findIndex(
+                (item) => !item.checked && item.id === afterItemId,
+              );
+              if (anchorIdx !== -1) {
+                combined = [
+                  ...list.items.slice(0, anchorIdx + 1),
+                  ...newItems,
+                  ...list.items.slice(anchorIdx + 1),
+                ];
+              }
+            }
+            if (!combined) {
+              combined =
                 get(listPreferences).newItems === "bottom"
                   ? [...list.items, ...newItems]
-                  : [...newItems, ...list.items],
-              ),
+                  : [...newItems, ...list.items];
+            }
+
+            return {
+              ...list,
+              items: withCompletedLast(combined),
               updatedAt: new Date(stamp + newItems.length).toISOString(),
             };
           }
@@ -1397,7 +1490,17 @@ function createListsStore() {
             if (nextSubs.length === item.subItems.length) return item;
             changed = true;
             removed = true;
-            const next = { ...item, updatedAt: nowMs };
+            const next = {
+              ...item,
+              deletedSubItemIds: pruneStaleTombstones(
+                {
+                  ...(item.deletedSubItemIds || {}),
+                  [subItemId]: nowMs,
+                },
+                nowMs,
+              ),
+              updatedAt: nowMs,
+            };
             if (nextSubs.length > 0) {
               next.subItems = nextSubs;
               if (!item.checked && nextSubs.every((s) => s.done)) {
@@ -1443,9 +1546,24 @@ function createListsStore() {
           const remainingSubs = parent.subItems.filter(
             (s) => s.id !== subItemId,
           );
-          const updatedParent = { ...parent, updatedAt: nowMs };
+          const updatedParent = {
+            ...parent,
+            deletedSubItemIds: pruneStaleTombstones(
+              {
+                ...(parent.deletedSubItemIds || {}),
+                [subItemId]: nowMs,
+              },
+              nowMs,
+            ),
+            updatedAt: nowMs,
+          };
           if (remainingSubs.length > 0) {
             updatedParent.subItems = remainingSubs;
+            if (!parent.checked && remainingSubs.every((s) => s.done)) {
+              updatedParent.checked = true;
+              updatedParent.completedAt = nowIso;
+              updatedParent.checkedAt = nowMs;
+            }
           } else {
             delete updatedParent.subItems;
           }
@@ -1718,6 +1836,10 @@ function createListsStore() {
       const stamped = existing
         ? stampItemChanges(existing, items)
         : { items, deletedItemIds: merged.deletedItemIds };
+      const combinedDeletedItemIds = mergeTombstones(
+        merged.deletedItemIds,
+        stamped.deletedItemIds,
+      );
 
       let { deletedListIds } = state;
       let updatedAt = listData.updatedAt || new Date().toISOString();
@@ -1745,6 +1867,7 @@ function createListsStore() {
               }
             : {}),
           ...stamped,
+          deletedItemIds: combinedDeletedItemIds,
           updatedAt,
         },
         existingIndex === -1 ? state.lists.length : existingIndex,

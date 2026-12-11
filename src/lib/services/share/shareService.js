@@ -19,6 +19,16 @@ export function encodeListForSharing(list) {
     v: 2,
     n: list.name || "",
     i: (list.items || []).map((item) => {
+      const subs =
+        Array.isArray(item.subItems) && item.subItems.length > 0
+          ? item.subItems
+              .slice(0, 25)
+              .filter((s) => s && typeof s.text === "string" && s.text.trim())
+              .map((s) => (s.done ? [s.text, 1] : [s.text]))
+          : null;
+      if (subs && subs.length > 0) {
+        return [item.text, item.checked ? 1 : 0, item.tags || [], subs];
+      }
       if (item.tags?.length) {
         return [item.text, item.checked ? 1 : 0, item.tags];
       }
@@ -101,6 +111,15 @@ export function decodeSharedList(encodedData) {
                 text: entry[0],
                 checked: Boolean(entry[1]),
                 tags: entry[2],
+                subItems: Array.isArray(entry[3])
+                  ? entry[3]
+                      .slice(0, 25)
+                      .map((sub) =>
+                        Array.isArray(sub)
+                          ? { text: sub[0], done: Boolean(sub[1]) }
+                          : sub,
+                      )
+                  : undefined,
               }
             : entry,
         )
@@ -123,14 +142,33 @@ export function decodeSharedList(encodedData) {
     const newList = {
       id: crypto.randomUUID(),
       name,
-      items: validItems.map((item, index) => ({
-        id: crypto.randomUUID(),
-        text: item.text.trim().slice(0, PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH),
-        checked: !!item.checked,
-        tags: normalizeTags(item.tags),
-        completedAt: item.checked ? new Date().toISOString() : null,
-        order: index,
-      })),
+      items: validItems.map((item, index) => {
+        const cleanSubs = Array.isArray(item.subItems)
+          ? item.subItems
+              .slice(0, 25)
+              .filter(
+                (s) => s && typeof s.text === "string" && s.text.trim().length > 0,
+              )
+              .map((s) => ({
+                id: crypto.randomUUID(),
+                text: s.text.trim().slice(0, PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH),
+                done: Boolean(s.done),
+              }))
+          : [];
+        const checked =
+          cleanSubs.length > 0
+            ? cleanSubs.every((s) => s.done)
+            : !!item.checked;
+        return {
+          id: crypto.randomUUID(),
+          text: item.text.trim().slice(0, PRODUCT_LIMITS.MAX_ITEM_TEXT_LENGTH),
+          checked,
+          tags: normalizeTags(item.tags),
+          ...(cleanSubs.length > 0 ? { subItems: cleanSubs } : {}),
+          completedAt: checked ? new Date().toISOString() : null,
+          order: index,
+        };
+      }),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };

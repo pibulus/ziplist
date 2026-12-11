@@ -5,7 +5,11 @@ import {
   mergeTombstones,
   stampItemChanges,
 } from "../src/lib/services/lists/listMergeService.js";
-import { sanitizeLiveListData } from "../src/lib/services/realtime/liveListProtocol.js";
+import {
+  createLiveRoomMetadata,
+  sanitizeLiveListData,
+  touchLiveRoomMetadata,
+} from "../src/lib/services/realtime/liveListProtocol.js";
 
 console.log("▶ Testing listMergeService LWW-Element-Set merge engine...");
 
@@ -496,6 +500,162 @@ console.log("▶ Testing listMergeService LWW-Element-Set merge engine...");
   assert.equal(sanitized.items[0].subItems[3].subItems, undefined);
   console.log(
     "  ✓ 1-level subItems merge commutatively and survive live-room sanitization",
+  );
+}
+
+// Test (C1 + H2 + H3 + L2): Sub-item deletion tombstones, RESET-undo stamping,
+// parent/sub checked reconciliation, and equal-timestamp commutativity.
+{
+  // C1: Deleted sub-item stays deleted across Device Sync (no zombie resurrection)
+  const devA = {
+    id: "p1",
+    text: "Trip",
+    checked: false,
+    updatedAt: 2000,
+    subItems: [{ id: "s2", text: "Passport", done: false, updatedAt: 1000 }],
+    deletedSubItemIds: { s1: 2000 },
+  };
+  const devB = {
+    id: "p1",
+    text: "Trip",
+    checked: false,
+    updatedAt: 1000,
+    subItems: [
+      { id: "s1", text: "Old charger", done: false, updatedAt: 1000 },
+      { id: "s2", text: "Passport", done: false, updatedAt: 1000 },
+    ],
+  };
+  const mergedAB = mergeSingleItem(devA, devB, 2500);
+  const mergedBA = mergeSingleItem(devB, devA, 2500);
+  assert.deepEqual(mergedAB.subItems.map((s) => s.id), ["s2"]);
+  assert.deepEqual(mergedBA.subItems.map((s) => s.id), ["s2"]);
+
+  // Deleting ALL sub-items stays empty across sync
+  const devAAllGone = {
+    id: "p1",
+    text: "Trip",
+    checked: false,
+    updatedAt: 3000,
+    deletedSubItemIds: { s1: 3000, s2: 3000 },
+  };
+  assert.equal(mergeSingleItem(devAAllGone, devB, 3500).subItems, undefined);
+  assert.equal(mergeSingleItem(devB, devAAllGone, 3500).subItems, undefined);
+
+  // H2: stampItemChanges stamps sub-item changes & records deletedSubItemIds
+  const prevList = {
+    id: "l1",
+    items: [
+      {
+        id: "p1",
+        text: "Trip",
+        checked: false,
+        updatedAt: 2000,
+        subItems: [
+          { id: "s1", text: "Cable", done: false, updatedAt: 2000 },
+          { id: "s2", text: "Adapter", done: false, updatedAt: 2000 },
+        ],
+      },
+    ],
+    deletedItemIds: {},
+  };
+  // Simulate RESET-undo restoring s1=done@1000 and removing s2
+  const stamped = stampItemChanges(
+    prevList,
+    [
+      {
+        id: "p1",
+        text: "Trip",
+        checked: true,
+        updatedAt: 1000,
+        subItems: [{ id: "s1", text: "Cable", done: true, updatedAt: 1000 }],
+      },
+    ],
+    4000,
+  );
+  assert.equal(stamped.items[0].subItems[0].updatedAt, 4000);
+  assert.equal(stamped.items[0].deletedSubItemIds.s2, 4000);
+
+  // H3: Parent checked always reconciles with subItems.every(done)
+  const parentCheckedA = {
+    id: "p1",
+    text: "Trip",
+    checked: true,
+    checkedAt: 2000,
+    completedAt: new Date(2000).toISOString(),
+    updatedAt: 2000,
+    subItems: [
+      { id: "s1", text: "Cable", done: true, updatedAt: 1000 },
+      { id: "s2", text: "Adapter", done: true, updatedAt: 2000 },
+    ],
+  };
+  const subUncheckedB = {
+    id: "p1",
+    text: "Trip",
+    checked: false,
+    checkedAt: 1000,
+    updatedAt: 3000,
+    subItems: [
+      { id: "s1", text: "Cable", done: false, updatedAt: 3000 },
+      { id: "s2", text: "Adapter", done: true, updatedAt: 1000 },
+    ],
+  };
+  const reconciledAB = mergeSingleItem(parentCheckedA, subUncheckedB, 3500);
+  const reconciledBA = mergeSingleItem(subUncheckedB, parentCheckedA, 3500);
+  assert.equal(reconciledAB.checked, false);
+  assert.equal(reconciledBA.checked, false);
+
+  // L2: Equal parent timestamps still converge to identical sub-item order
+  const tieA = {
+    id: "p1",
+    text: "Tie",
+    checked: false,
+    updatedAt: 1000,
+    subItems: [
+      { id: "s1", text: "One", done: false, updatedAt: 1000 },
+      { id: "sA", text: "Alpha", done: false, updatedAt: 1000 },
+    ],
+  };
+  const tieB = {
+    id: "p1",
+    text: "Tie",
+    checked: false,
+    updatedAt: 1000,
+    subItems: [
+      { id: "s1", text: "One", done: false, updatedAt: 1000 },
+      { id: "sB", text: "Beta", done: false, updatedAt: 1000 },
+    ],
+  };
+  assert.deepEqual(
+    mergeSingleItem(tieA, tieB).subItems.map((s) => s.id),
+    mergeSingleItem(tieB, tieA).subItems.map((s) => s.id),
+    "equal-timestamp sub-item order must be commutative",
+  );
+
+  // H1: touchLiveRoomMetadata preserves explicit 24h expiresAt instead of overwriting to 7d
+  const twentyFourHours = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const created24h = createLiveRoomMetadata({
+    tier: "free",
+    expiresAt: twentyFourHours,
+  });
+  const touched24h = touchLiveRoomMetadata(created24h);
+  assert.equal(
+    touched24h.expiresAt,
+    created24h.expiresAt,
+    "touchLiveRoomMetadata must preserve explicit 24h room expiry",
+  );
+
+  // deletedSubItemIds + deletedItemIds survive live-room sanitization
+  const liveSanitized = sanitizeLiveListData({
+    id: "l1",
+    name: "Trip",
+    deletedItemIds: { old1: 1234 },
+    items: [devA],
+  });
+  assert.deepEqual(liveSanitized.deletedItemIds, { old1: 1234 });
+  assert.deepEqual(liveSanitized.items[0].deletedSubItemIds, { s1: 2000 });
+
+  console.log(
+    "  ✓ Audit regressions (C1/H1/H2/H3/L2): sub-tombstones, stamping, checked reconciliation, tie order, 24h TTL",
   );
 }
 

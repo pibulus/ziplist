@@ -58,6 +58,27 @@
     }
     inputNode?.focus();
   }
+  function handleDraftBlur(event) {
+    const next = event?.relatedTarget;
+    const row = event?.currentTarget?.closest?.(".zl-draft-item");
+    if (next && row && row.contains(next)) {
+      return;
+    }
+    onSaveDraft({ fromBlur: true });
+  }
+
+  function handleDraftRowFocusOut(event) {
+    const next = event?.relatedTarget;
+    const row = event?.currentTarget;
+    if (next && row && row.contains(next)) {
+      return;
+    }
+    // If focus moved out from a non-input control inside the row (like cancel
+    // or a tag chip), commit any remaining draft text cleanly.
+    if (event.target !== inputNode && draftItemText.trim()) {
+      onSaveDraft({ fromBlur: true });
+    }
+  }
 </script>
 
 {#snippet draftBody()}
@@ -85,7 +106,7 @@
       aria-label="New item text"
       bind:value={draftItemText}
       bind:this={inputNode}
-      on:blur={onSaveDraft}
+      on:blur={handleDraftBlur}
       on:keydown={onDraftKeyDown}
       on:paste={onDraftPaste}
       on:input={(event) => onTyping(event.currentTarget.value)}
@@ -165,6 +186,7 @@
     in:fly={{ y: 12, duration: 180, delay: staggerDelay }}
     out:fly={{ y: -8, duration: 150 }}
     role="listitem"
+    on:focusout={handleDraftRowFocusOut}
   >
     {@render draftBody()}
   </li>

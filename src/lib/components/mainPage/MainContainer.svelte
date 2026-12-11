@@ -49,6 +49,7 @@
   let ShareLiveModal;
   let loadingShareModal = false;
   let shareModalProps = {};
+  let shareModalMountKey = 0;
 
   // Lazy load Paste list modal
   let PasteListModal;
@@ -156,6 +157,7 @@
 
   async function openShareModal(event) {
     shareModalProps = { ...(event?.detail || {}) };
+    shareModalMountKey += 1;
 
     if (
       modalService.isModalOpen() &&
@@ -607,12 +609,14 @@
 {/if}
 
 {#if ShareLiveModal}
-  <svelte:component
-    this={ShareLiveModal}
-    closeModal={closeShareModal}
-    on:close={closeShareModal}
-    {...shareModalProps}
-  />
+  {#key shareModalMountKey}
+    <svelte:component
+      this={ShareLiveModal}
+      closeModal={closeShareModal}
+      on:close={closeShareModal}
+      {...shareModalProps}
+    />
+  {/key}
 {/if}
 
 {#if PasteListModal}

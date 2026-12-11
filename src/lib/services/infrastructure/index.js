@@ -7,6 +7,8 @@ export { copyTextToClipboard } from "./clipboard";
 export {
   activeToast,
   ctaToastHosts,
+  dialogOpen,
+  setDialogOpen,
   showToast,
   dismissToast,
   ensureToastListener,

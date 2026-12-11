@@ -1,4 +1,5 @@
 import { browser } from "$app/environment";
+import { setDialogOpen } from "../infrastructure/toastStore.js";
 
 // ── Chassis note (2026-07-20 ModalShell rollout) ─────────────────────────
 // This service + the app.css `dialog.modal` system IS ZipList's equivalent
@@ -94,6 +95,7 @@ export class ModalService {
     if (typeof modal.showModal === "function" && !modal.open) {
       modal.showModal();
     }
+    setDialogOpen(true);
 
     return modal;
   }
@@ -286,6 +288,7 @@ export class ModalService {
     document.body?.classList.remove("zl-modal-open");
     this.modalOpen = false;
     this.activeModal = null;
+    setDialogOpen(false);
   }
 
   unlockScroll() {

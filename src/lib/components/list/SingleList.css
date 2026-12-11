@@ -979,7 +979,7 @@
      without interfering with active-list drag or FLIP geometry. */
   content-visibility: auto;
   contain-intrinsic-size: auto 56px;
-  opacity: var(--zl-item-checked-opacity, 0.75);
+  opacity: 1;
   background: color-mix(in srgb, var(--zl-item-accent, #ffcc33) 6%, #fffef7);
   border-color: color-mix(
     in srgb,
@@ -1278,7 +1278,7 @@
 }
 
 .zl-item-text.checked {
-  color: var(--zl-text-color-disabled, #8c857e);
+  color: var(--zl-text-color-secondary, #4a3f39);
   text-decoration: none;
   width: fit-content;
   max-width: 100%;
@@ -1607,8 +1607,8 @@ input.zl-edit-input[type="text"]:focus-visible,
   font-size: inherit;
   font-weight: 800;
   line-height: inherit;
-  color: var(--zl-text-color-disabled, #7d7269);
-  opacity: 0.78;
+  color: #5c514a;
+  opacity: 0.9;
 }
 
 /* Active composer & inline-editing row: identical height/anatomy to a standard
@@ -2161,7 +2161,7 @@ input.zl-edit-input[type="text"]:focus-visible,
   }
 
   .zl-item.checked {
-    opacity: 0.72;
+    opacity: 1;
     transform: none;
   }
 
@@ -3179,21 +3179,17 @@ html[data-list-first="true"] .zl-item-move-panel {
   min-height: 28px;
   padding: 0.22rem 0.55rem;
   border-radius: 999px;
-  color: color-mix(
-    in srgb,
-    var(--tag-colour, var(--zl-item-accent)) 72%,
-    #1e1714
-  );
+  color: #1e1714;
   background: color-mix(
     in srgb,
-    var(--tag-colour, var(--zl-item-accent)) 24%,
+    var(--tag-colour, var(--zl-item-accent)) 28%,
     var(--zl-item-bg, #fffef7)
   );
   border: 1.5px solid
     color-mix(
       in srgb,
-      var(--tag-colour, var(--zl-item-accent)) 45%,
-      rgba(30, 23, 20, 0.2)
+      var(--tag-colour, var(--zl-item-accent)) 55%,
+      rgba(30, 23, 20, 0.35)
     );
   white-space: nowrap;
   cursor: pointer;
@@ -3208,19 +3204,21 @@ html[data-list-first="true"] .zl-item-move-panel {
 
 .zl-item-tag:hover {
   background: var(--tag-colour, var(--zl-item-accent));
-  color: #fffef7;
+  color: #1e1714;
+  border-color: #1e1714;
   transform: scale(1.05);
 }
 
 .zl-item-tag.is-active {
   background: var(--tag-colour, var(--zl-item-accent));
-  color: #fffef7;
+  color: #1e1714;
+  border-color: #1e1714;
   box-shadow: 0 0 0 2px #1e1714;
 }
 
-/* A finished item's tags step back with it rather than staying loud. */
+/* A finished item's tags step back subtly while preserving WCAG AA contrast. */
 .zl-item.checked .zl-item-tag {
-  opacity: 0.55;
+  opacity: 0.85;
 }
 
 /* ── Interactive Tag Rack Shelf ────────────────────────────────────────── */
@@ -3994,6 +3992,7 @@ html[data-list-first="true"] .zl-item-move-panel {
 }
 
 .zl-sub-progress-pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4016,6 +4015,12 @@ html[data-list-first="true"] .zl-item-move-panel {
     transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
     background-color 0.14s ease,
     box-shadow 0.14s ease;
+}
+
+.zl-sub-progress-pill::after {
+  content: "";
+  position: absolute;
+  inset: -7px -6px;
 }
 
 .zl-sub-progress-pill:hover,
@@ -4068,6 +4073,7 @@ html[data-list-first="true"] .zl-item-move-panel {
 
 /* Quiet "+ step" affordance visible ONLY while editing an existing flat card */
 .zl-edit-add-step-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4088,6 +4094,12 @@ html[data-list-first="true"] .zl-item-move-panel {
   transition:
     transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1),
     background-color 0.14s ease;
+}
+
+.zl-edit-add-step-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px -5px;
 }
 
 .zl-edit-add-step-btn:hover,
@@ -4159,6 +4171,12 @@ html[data-list-first="true"] .zl-item-move-panel {
   cursor: pointer;
 }
 
+.zl-sub-checkbox-wrap::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
 .zl-sub-checkbox {
   position: absolute;
   opacity: 0;
@@ -4208,13 +4226,14 @@ html[data-list-first="true"] .zl-item-move-panel {
 }
 
 .zl-sub-item.is-done .zl-sub-text {
-  color: var(--zl-text-color-disabled, #7d7269);
+  color: var(--zl-text-color-secondary, #4a3f39);
   text-decoration: line-through;
   text-decoration-thickness: 2px;
   text-decoration-color: var(--zl-primary-color, #ff6ac2);
 }
 
 .zl-sub-remove-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4233,6 +4252,12 @@ html[data-list-first="true"] .zl-item-move-panel {
     opacity 0.14s ease,
     background-color 0.14s ease,
     color 0.14s ease;
+}
+
+.zl-sub-remove-btn::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
 }
 
 .zl-sub-item:hover .zl-sub-remove-btn,
@@ -4279,7 +4304,7 @@ input.zl-sub-input[type="text"],
 .zl-sub-input {
   width: 100%;
   min-width: 0;
-  min-height: 34px;
+  min-height: 40px;
   padding: 0.25rem 0.15rem !important;
   border: 0 !important;
   background: transparent !important;
@@ -4288,7 +4313,7 @@ input.zl-sub-input[type="text"],
   color: #1e1714;
   caret-color: var(--zl-vibe-caret, #f472b6);
   font-family: "Space Mono", monospace;
-  font-size: 0.88rem;
+  font-size: 1rem;
   font-weight: 700;
   line-height: 1.32;
 }
@@ -4302,7 +4327,7 @@ input.zl-sub-input[type="text"]:focus-visible {
 }
 
 .zl-sub-input::placeholder {
-  color: #7d7269;
+  color: #5c514a;
   font-weight: 600;
 }
 
@@ -4319,10 +4344,13 @@ input.zl-sub-input[type="text"]:focus-visible {
     font-size: 0.68rem;
   }
 
-  .zl-sub-text,
+  .zl-sub-text {
+    font-size: 0.92rem;
+  }
+
   input.zl-sub-input[type="text"],
   .zl-sub-input {
-    font-size: 0.92rem;
+    font-size: 1rem;
   }
 }
 

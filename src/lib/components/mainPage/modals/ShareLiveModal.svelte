@@ -2,6 +2,8 @@
   import { onMount, onDestroy, tick } from "svelte";
   import QRCode from "qrcode";
   import { theme, isContributor } from "$lib";
+  import { listsStore } from "$lib/services/lists/listsStore.js";
+  import { getPresenceStore } from "$lib/services/realtime/presenceStore.js";
   import { ModalCloseButton } from "./index.js";
   import ThemeMascot from "../settings/ThemeMascot.svelte";
   import {
@@ -18,6 +20,7 @@
   } from "$lib/services/infrastructure";
 
   export let closeModal = () => {};
+  export let listId = "";
   export let listName = "List";
   export let isLive = false;
   export let liveFeatureAvailable = true;
@@ -52,6 +55,34 @@
   let copiedText = false;
   let heartSent = false;
   let timers = [];
+  let liveUsersCount = null;
+  let unsubPresence = null;
+
+  $: reactiveList = listId
+    ? $listsStore.lists.find((l) => l.id === listId)
+    : null;
+  $: if (reactiveList && isLive && reactiveList.isLive === false) {
+    isLive = false;
+  }
+  $: effectiveParticipantCount = Math.max(
+    1,
+    liveUsersCount ?? participantCount ?? 1,
+  );
+
+  $: {
+    if (unsubPresence) {
+      unsubPresence();
+      unsubPresence = null;
+    }
+    if (isLive && listId) {
+      const store = getPresenceStore(listId);
+      unsubPresence = store.subscribe((users) => {
+        liveUsersCount = Array.isArray(users) && users.length > 0 ? users.length : null;
+      });
+    } else {
+      liveUsersCount = null;
+    }
+  }
 
   $: canNativeShare =
     typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -103,6 +134,10 @@
   });
 
   onDestroy(() => {
+    if (unsubPresence) {
+      unsubPresence();
+      unsubPresence = null;
+    }
     timers.forEach((id) => clearTimeout(id));
     timers = [];
     if (typeof window !== "undefined") {
@@ -307,8 +342,8 @@
           </h3>
           <p class="truncate text-[11px] font-bold text-[#5c514a]">
             {#if isLive}
-              {listName} · {participantCount}
-              {participantCount === 1 ? "here" : "here"}
+              {listName} · {effectiveParticipantCount}
+              {effectiveParticipantCount === 1 ? "here" : "here"}
             {:else}
               Tick off "{listName}" together in real time
             {/if}

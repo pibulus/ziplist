@@ -7,6 +7,11 @@ const ACTION_TOAST_MS = 4500;
 
 export const activeToast = writable(null);
 export const ctaToastHosts = writable(0);
+export const dialogOpen = writable(false);
+
+export function setDialogOpen(isOpen) {
+  dialogOpen.set(Boolean(isOpen));
+}
 
 let toastSeq = 0;
 let dismissTimer = null;
@@ -54,16 +59,16 @@ export function showToast(detail) {
 
   clearDismissTimer();
 
-  const dialogOpen =
+  const isDialogOpenNow =
     typeof document !== "undefined" &&
     Boolean(document.querySelector("dialog[open]"));
+  dialogOpen.set(isDialogOpenNow);
 
   activeToast.set({
     id,
     message,
     type,
     action: hasAction ? detail.action : null,
-    overDialog: dialogOpen,
   });
 
   dismissTimer = setTimeout(() => {

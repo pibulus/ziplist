@@ -79,21 +79,126 @@ function getCheckTimestamp(item) {
   return Date.parse(item.completedAt) || 0;
 }
 
-function mergeSubItems(localSubs, incomingSubs, localParentTime, incomingParentTime) {
-  const hasLocal = Array.isArray(localSubs) && localSubs.length > 0;
-  const hasIncoming = Array.isArray(incomingSubs) && incomingSubs.length > 0;
+function isCheckableItem(item) {
+  const text = String(item?.text || "").trim();
+  if (!text) return false;
+  if (text === "---") return false;
+  if (text.startsWith("## ") || text.startsWith("→ ") || text.startsWith("-> ")) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Reconcile a parent item's checked state with its 1-level subItems.
+ * Whenever a checkable card has non-empty subItems, parent `checked` must equal
+ * `subItems.every(s => s.done)` so merges and pasted checklists can never
+ * produce a checked parent with open steps (or an open parent with all steps done).
+ */
+export function reconcileSubItemCheckState(item) {
+  if (
+    !item ||
+    !Array.isArray(item.subItems) ||
+    item.subItems.length === 0 ||
+    !isCheckableItem(item)
+  ) {
+    return item;
+  }
+
+  const allDone = item.subItems.every((s) => Boolean(s?.done));
+  const maxSubTime = item.subItems.reduce(
+    (max, s) =>
+      typeof s?.updatedAt === "number" && Number.isFinite(s.updatedAt)
+        ? Math.max(max, s.updatedAt)
+        : max,
+    0,
+  );
+  const existingCheckTime = getCheckTimestamp(item);
+  const effectiveCheckTime = Math.max(
+    existingCheckTime,
+    maxSubTime,
+    getItemTimestamp(item),
+  );
+
+  if (allDone && !item.checked) {
+    return {
+      ...item,
+      checked: true,
+      completedAt:
+        item.completedAt ||
+        (effectiveCheckTime > 0
+          ? new Date(effectiveCheckTime).toISOString()
+          : new Date().toISOString()),
+      checkedAt: effectiveCheckTime || Date.now(),
+    };
+  }
+  if (!allDone && item.checked) {
+    const next = {
+      ...item,
+      checked: false,
+      checkedAt: effectiveCheckTime || Date.now(),
+    };
+    delete next.completedAt;
+    return next;
+  }
+  return item;
+}
+
+function filterLiveSubItems(subs, parentTime, deletedSubItemIds) {
+  if (!Array.isArray(subs) || subs.length === 0) return [];
+  const tombstones = deletedSubItemIds || {};
+  const kept = [];
+  for (const s of subs) {
+    if (!s?.id) continue;
+    const deletedAt = tombstones[s.id] || 0;
+    const subTime =
+      typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt)
+        ? s.updatedAt
+        : parentTime;
+    if (deletedAt > 0 && deletedAt >= subTime) continue;
+    kept.push({ ...s });
+  }
+  return kept;
+}
+
+function mergeSubItems(
+  localSubs,
+  incomingSubs,
+  localParentTime,
+  incomingParentTime,
+  deletedSubItemIds = {},
+) {
+  const liveLocal = filterLiveSubItems(
+    localSubs,
+    localParentTime,
+    deletedSubItemIds,
+  );
+  const liveIncoming = filterLiveSubItems(
+    incomingSubs,
+    incomingParentTime,
+    deletedSubItemIds,
+  );
+
+  const hasLocal = liveLocal.length > 0;
+  const hasIncoming = liveIncoming.length > 0;
   if (!hasLocal && !hasIncoming) return undefined;
-  if (!hasLocal) return incomingSubs.map((s) => ({ ...s }));
-  if (!hasIncoming) return localSubs.map((s) => ({ ...s }));
+  if (!hasLocal) return liveIncoming;
+  if (!hasIncoming) return liveLocal;
 
   // Deterministic order: anchor to whichever parent had the newer edit so
-  // merge(A, B) and merge(B, A) always converge identically.
-  const incomingNewer = incomingParentTime > localParentTime;
-  const primary = incomingNewer ? incomingSubs : localSubs;
-  const secondary = incomingNewer ? localSubs : incomingSubs;
+  // merge(A, B) and merge(B, A) always converge identically — including on
+  // equal parent timestamps via a lexicographical tie-break over id sequences.
+  let incomingWinsOrder = incomingParentTime > localParentTime;
+  if (incomingParentTime === localParentTime) {
+    const localKey = JSON.stringify(liveLocal.map((s) => s.id));
+    const incomingKey = JSON.stringify(liveIncoming.map((s) => s.id));
+    incomingWinsOrder = incomingKey > localKey;
+  }
+  const primary = incomingWinsOrder ? liveIncoming : liveLocal;
+  const secondary = incomingWinsOrder ? liveLocal : liveIncoming;
 
-  const localMap = new Map(localSubs.map((s) => [s.id, s]));
-  const incomingMap = new Map(incomingSubs.map((s) => [s.id, s]));
+  const localMap = new Map(liveLocal.map((s) => [s.id, s]));
+  const incomingMap = new Map(liveIncoming.map((s) => [s.id, s]));
   const orderedIds = [];
   const seen = new Set();
 
@@ -144,7 +249,7 @@ function mergeSubItems(localSubs, incomingSubs, localParentTime, incomingParentT
  * Merge two single items with matching IDs using field-level LWW.
  * Checking off an item does NOT overwrite independent text edits made on another screen.
  */
-export function mergeSingleItem(localItem, incomingItem) {
+export function mergeSingleItem(localItem, incomingItem, now = Date.now()) {
   if (!localItem) return incomingItem;
   if (!incomingItem) return localItem;
 
@@ -192,11 +297,18 @@ export function mergeSingleItem(localItem, incomingItem) {
     }
   }
 
+  const deletedSubItemIds = mergeTombstones(
+    localItem.deletedSubItemIds,
+    incomingItem.deletedSubItemIds,
+    now,
+  );
+
   const subItems = mergeSubItems(
     localItem.subItems,
     incomingItem.subItems,
     localTime,
     incomingTime,
+    deletedSubItemIds,
   );
 
   const merged = {
@@ -216,7 +328,13 @@ export function mergeSingleItem(localItem, incomingItem) {
     delete merged.subItems;
   }
 
-  return merged;
+  if (Object.keys(deletedSubItemIds).length > 0) {
+    merged.deletedSubItemIds = deletedSubItemIds;
+  } else {
+    delete merged.deletedSubItemIds;
+  }
+
+  return reconcileSubItemCheckState(merged);
 }
 
 /**
@@ -477,6 +595,82 @@ export function stampItemChanges(prevList, nextItems, now = Date.now()) {
     ) {
       next = { ...next, updatedAt: now };
     }
+
+    // Track sub-item edits, restores, and deletions so RESET-undo and
+    // wholesale snapshot replacements propagate sub-item state cleanly.
+    const prevSubs = Array.isArray(prev.subItems) ? prev.subItems : [];
+    const nextSubs = Array.isArray(next.subItems) ? next.subItems : [];
+    if (prevSubs.length > 0 || nextSubs.length > 0) {
+      const prevSubById = new Map(prevSubs.map((s) => [s.id, s]));
+      const subDeleted = {
+        ...(prev.deletedSubItemIds || {}),
+        ...(next.deletedSubItemIds || {}),
+      };
+      let subChanged = prevSubs.length !== nextSubs.length;
+      let maxSubStamp = 0;
+
+      const stampedSubs = nextSubs.map((sub, idx) => {
+        const prevSub = prevSubById.get(sub.id);
+        prevSubById.delete(sub.id);
+        let out = { ...sub };
+
+        if (subDeleted[sub.id]) {
+          delete subDeleted[sub.id];
+          out.updatedAt = now;
+          subChanged = true;
+        } else if (!prevSub) {
+          if (typeof out.updatedAt !== "number" || !Number.isFinite(out.updatedAt)) {
+            out.updatedAt = now;
+          }
+          subChanged = true;
+        } else {
+          if (prevSubs[idx]?.id !== sub.id) {
+            subChanged = true;
+          }
+          const contentChanged =
+            prevSub.text !== out.text || Boolean(prevSub.done) !== Boolean(out.done);
+          if (contentChanged) {
+            subChanged = true;
+            const prevSubTime =
+              typeof prevSub.updatedAt === "number" ? prevSub.updatedAt : 0;
+            const nextSubTime =
+              typeof out.updatedAt === "number" ? out.updatedAt : 0;
+            if (!(nextSubTime > prevSubTime)) {
+              out.updatedAt = now;
+            }
+          }
+        }
+
+        if (typeof out.updatedAt === "number" && out.updatedAt > maxSubStamp) {
+          maxSubStamp = out.updatedAt;
+        }
+        return out;
+      });
+
+      for (const removedSubId of prevSubById.keys()) {
+        subDeleted[removedSubId] = now;
+        subChanged = true;
+      }
+
+      const prunedSubDeleted = pruneStaleTombstones(subDeleted, now);
+      if (subChanged) {
+        next = {
+          ...next,
+          ...(stampedSubs.length > 0 ? { subItems: stampedSubs } : {}),
+          updatedAt: Math.max(getItemTimestamp(next), maxSubStamp, now),
+        };
+        if (stampedSubs.length === 0) {
+          delete next.subItems;
+        }
+      }
+      if (Object.keys(prunedSubDeleted).length > 0) {
+        next = { ...next, deletedSubItemIds: prunedSubDeleted };
+      } else if (next.deletedSubItemIds) {
+        next = { ...next };
+        delete next.deletedSubItemIds;
+      }
+    }
+
     return next;
   });
 

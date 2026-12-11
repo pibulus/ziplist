@@ -288,8 +288,8 @@ export class ListsService {
    * Add several items at once. Entries may be plain strings or
    * {text, checked} objects — pasted lists carry ticked items.
    */
-  addItems(items, listId = null) {
-    return listsStore.addItems(items, listId);
+  addItems(items, listId = null, options = {}) {
+    return listsStore.addItems(items, listId, options);
   }
 
   /**

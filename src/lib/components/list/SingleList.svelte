@@ -245,6 +245,11 @@
       soundService.locked();
       return false;
     }
+    const pendingZip = autoZipTimers.get(itemId);
+    if (pendingZip) {
+      clearTimeout(pendingZip);
+      autoZipTimers.delete(itemId);
+    }
     soundService.add({ force: true });
     hapticService.selection();
     return true;
@@ -811,21 +816,10 @@
 
     isMakingLive = true;
 
-    // Pre-mint the 4-word phrase synchronously on the tap tick so iOS Safari's
-    // transient user activation is still fresh when copying the join URL!
     const pregeneratedPhrase = generateSyncPhrase();
-    const immediateUrl =
-      typeof window !== "undefined"
-        ? `${window.location.origin}/j/${pregeneratedPhrase}`
-        : "";
-    let copiedImmediately = false;
-    if (immediateUrl) {
-      try {
-        copiedImmediately = await copyTextToClipboard(immediateUrl);
-      } catch {
-        copiedImmediately = false;
-      }
-    }
+    const hasPasscode = Boolean(
+      typeof options?.password === "string" && options.password.trim(),
+    );
 
     try {
       const { shareUrl, phrase } = await liveListsService.startPhraseSync(
@@ -839,15 +833,19 @@
       syncPhrase = phrase;
       isLive = true;
 
-      let copied = copiedImmediately;
-      if (!copied && shareUrl) {
+      let copied = false;
+      if (shareUrl) {
         copied = await copyTextToClipboard(shareUrl).catch(() => false);
       }
 
-      showListStatus(
-        copied ? "Live room open · link copied" : "Live room open",
-        true,
-      );
+      const openMsg = hasPasscode
+        ? copied
+          ? "Passcode room open · link copied"
+          : "Passcode room open"
+        : copied
+          ? "Live room open · link copied"
+          : "Live room open";
+      showListStatus(openMsg, true);
       soundService.success({ force: true });
 
       subscribeToLiveStores(list.id);
@@ -2089,10 +2087,24 @@
 
   function handlePopoverEscape(event) {
     if (event.key === "Escape" && manageTrayOpen) {
+      if (event.target?.closest?.("input, textarea")) return;
       event.preventDefault();
       closeManageMenu();
       manageButtonNode?.focus?.();
     }
+  }
+
+  function handleManagePopoverFocusOut(event) {
+    if (!manageTrayOpen) return;
+    const nextTarget = event.relatedTarget;
+    if (
+      nextTarget &&
+      (managePopoverNode?.contains(nextTarget) ||
+        manageButtonNode?.contains(nextTarget))
+    ) {
+      return;
+    }
+    closeManageMenu();
   }
 
   async function toggleManageTray(event) {
@@ -2152,6 +2164,7 @@
     window.dispatchEvent(
       new CustomEvent("ziplist-open-share", {
         detail: {
+          listId: list.id,
           listName: list.name || "List",
           isLive: Boolean(isLive),
           liveFeatureAvailable: Boolean(liveFeatureAvailable),
@@ -2224,8 +2237,18 @@
     if (canAdoptName) {
       listsStore.renameList(name, list.id);
     }
-    const result = items.length ? listsService.addItems(items, list.id) : null;
+    const result = items.length
+      ? listsService.addItems(items, list.id, { fromPaste: true })
+      : null;
     const added = result?.addedCount ?? 0;
+    const cappedItems = result?.truncatedItemCount ?? 0;
+    const cappedSubs = result?.truncatedSubCount ?? 0;
+    const capNote =
+      cappedItems > 0
+        ? ` (capped at ${added})`
+        : cappedSubs > 0
+          ? ` (${cappedSubs} extra ${cappedSubs === 1 ? "step" : "steps"} trimmed)`
+          : "";
     pasteText = "";
     closeManageMenu();
     showListStatus(
@@ -2233,7 +2256,7 @@
         ? `Renamed to "${name}"`
         : added === 0
           ? "Those were already on the list"
-          : `Added ${added} ${added === 1 ? "item" : "items"}${canAdoptName ? ` to "${name}"` : ""}`,
+          : `Added ${added} ${added === 1 ? "item" : "items"}${canAdoptName ? ` to "${name}"` : ""}${capNote}`,
       added > 0 || canAdoptName,
       2800,
     );
@@ -2265,7 +2288,9 @@
           listsStore.renameList(result.title, list.id);
         }
 
-        const addResult = listsService.addItems(result.items, list.id);
+        const addResult = listsService.addItems(result.items, list.id, {
+          fromPaste: true,
+        });
         const added = addResult?.addedCount ?? result.items.length;
 
         pasteText = "";
@@ -2295,6 +2320,35 @@
     }
   }
 
+  function clipMergeGraphemes(text, maxGraphemes = 220) {
+    if (!text) return "";
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const parts = [];
+      let count = 0;
+      for (const { segment } of seg.segment(text)) {
+        if (count >= maxGraphemes) break;
+        parts.push(segment);
+        count += 1;
+      }
+      return parts.join("");
+    }
+    return Array.from(text).slice(0, maxGraphemes).join("");
+  }
+
+  function flattenEntryText(entry) {
+    if (typeof entry === "string") return entry.trim();
+    if (!entry || typeof entry !== "object") return "";
+    const parts = [];
+    if (entry.text) parts.push(String(entry.text).trim());
+    if (Array.isArray(entry.subItems) && entry.subItems.length > 0) {
+      for (const sub of entry.subItems) {
+        if (sub?.text) parts.push(String(sub.text).trim());
+      }
+    }
+    return parts.filter(Boolean).join(" · ");
+  }
+
   // Direct multi-line paste inside "+ Add item" splits lines immediately and
   // offers a one-tap "Merge as 1?" action inside the morphing CTA pill.
   function handleDraftPaste(event) {
@@ -2309,42 +2363,86 @@
     if (lines.length < 2 && !hasNestedCard) return;
 
     event.preventDefault();
-    const beforeIds = new Set(list.items.map((i) => i.id));
-    const addResult = listsService.addItems(lines, list.id);
-    const addedCount = addResult?.addedCount ?? 0;
 
-    draftItemActive = false;
-    draftAfterItemId = null;
-    draftItemText = "";
-    clearDraftActivity();
+    // Preserve any prefix already typed into the draft before pasting.
+    const typedPrefix = draftItemText.trim();
+    const entries = lines.map((entry, idx) => {
+      if (idx !== 0 || !typedPrefix) return entry;
+      if (typeof entry === "string") return `${typedPrefix} ${entry}`;
+      return { ...entry, text: `${typedPrefix} ${entry.text}` };
+    });
+
+    const anchorId = draftAfterItemId;
+    const targetListId = list.id;
+    const addResult = listsService.addItems(entries, targetListId, {
+      fromPaste: true,
+      afterItemId: anchorId,
+    });
+    const addedCount = addResult?.addedCount ?? 0;
 
     if (addedCount < 1) {
       showListStatus("Those were already on the list", false, 2400);
       return;
     }
 
-    const latestList = get(listsStore).lists.find((l) => l.id === list.id);
-    const addedIds = (latestList?.items || [])
-      .filter((i) => !beforeIds.has(i.id))
-      .map((i) => i.id);
-    const mergedText = lines.join(" · ").slice(0, 220);
+    draftItemActive = false;
+    draftAfterItemId = null;
+    draftItemText = "";
+    clearDraftActivity();
+
+    const addedIds = Array.isArray(addResult?.addedIds)
+      ? addResult.addedIds
+      : [];
+    const cappedItems = addResult?.truncatedItemCount ?? 0;
+    const cappedSubs = addResult?.truncatedSubCount ?? 0;
+    const capSuffix =
+      cappedItems > 0
+        ? ` (capped)`
+        : cappedSubs > 0
+          ? ` (${cappedSubs} extra ${cappedSubs === 1 ? "step" : "steps"} trimmed)`
+          : "";
 
     soundService.add({ force: true });
     hapticService.selection();
 
     showListStatus(
-      `Added ${addedCount} ${addedCount === 1 ? "line" : "lines"}`,
+      `Added ${addedCount} ${addedCount === 1 ? "line" : "lines"}${capSuffix}`,
       true,
       4500,
       addedIds.length > 1
         ? {
             label: "Merge as 1?",
             onClick: () => {
-              const current = get(listsStore).lists.find(
-                (l) => l.id === list.id,
+              const storeState = get(listsStore);
+              const current = storeState.lists.find(
+                (l) => l.id === targetListId,
               );
-              if (!current) return;
+              if (!current) {
+                showListStatus("That list is no longer open.", false, 2200);
+                return;
+              }
+              if (storeState.activeListId !== targetListId) {
+                showListStatus(
+                  `Switch back to "${current.name}" to merge those lines.`,
+                  false,
+                  2600,
+                );
+                return;
+              }
               const addedSet = new Set(addedIds);
+              const matchedItems = current.items.filter((i) =>
+                addedSet.has(i.id),
+              );
+              if (matchedItems.length < 2) {
+                showListStatus("Nothing left to merge.", false, 2000);
+                return;
+              }
+              const liveMergedText = clipMergeGraphemes(
+                matchedItems.map(flattenEntryText).filter(Boolean).join(" · "),
+                220,
+              );
+              if (!liveMergedText) return;
+
               const kept = current.items.filter((i) => !addedSet.has(i.id));
               listsStore.upsertList(
                 {
@@ -2352,9 +2450,12 @@
                   items: kept,
                   updatedAt: new Date().toISOString(),
                 },
-                list.id,
+                targetListId,
               );
-              listsService.addItem(mergedText, list.id, { position: "bottom" });
+              listsService.addItem(liveMergedText, targetListId, {
+                afterItemId: anchorId,
+                position: "bottom",
+              });
               soundService.select();
               showListStatus("Merged as 1 item", true, 2200);
             },
@@ -2445,12 +2546,20 @@
 
       const newListId = createResult.listId;
 
-      // Add items to new list
+      // Add items to new list (preserving any 1-level subItems cleanly)
       listsStore.addItems(
-        taggedItems.map(({ text, checked, tags }) => ({
+        taggedItems.map(({ text, checked, tags, subItems }) => ({
           text,
           checked,
           tags,
+          ...(Array.isArray(subItems) && subItems.length > 0
+            ? {
+                subItems: subItems.map((s) => ({
+                  text: s.text,
+                  done: Boolean(s.done),
+                })),
+              }
+            : {}),
         })),
         newListId,
       );
@@ -2910,8 +3019,15 @@
       if (hadText && currentId !== null) {
         void startDraftItem({ afterItemId: currentId });
       }
+    } else if (event.key === "Tab" && !event.shiftKey && editingItemId !== null) {
+      const targetItem = list.items.find((i) => i.id === editingItemId);
+      if (targetItem && isCheckableItem(targetItem)) {
+        event.preventDefault();
+        handleStartAddStep(editingItemId);
+      }
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       cancelItemEdit();
     } else if (event.key === "Backspace" && (event.metaKey || event.ctrlKey)) {
       // Cmd/Ctrl+Backspace while editing deletes the whole item.
@@ -3136,10 +3252,28 @@
     }
 
     if (undoDelete.type === "untag" && undoDelete.listSnapshot) {
-      listsStore.upsertList(
-        undoDelete.listSnapshot,
-        undoDelete.listSnapshot.id,
-      );
+      const targetId = undoDelete.listSnapshot.id;
+      const currentList = get(listsStore).lists.find((l) => l.id === targetId);
+      if (currentList) {
+        const snapById = new Map(
+          (undoDelete.listSnapshot.items || []).map((item) => [item.id, item]),
+        );
+        // Preserve any concurrent additions while restoring the untagged items' text & tags
+        const mergedItems = currentList.items.map((item) => {
+          const snap = snapById.get(item.id);
+          return snap ? { ...item, text: snap.text, tags: snap.tags } : item;
+        });
+        listsStore.upsertList(
+          {
+            ...currentList,
+            items: mergedItems,
+            updatedAt: new Date().toISOString(),
+          },
+          targetId,
+        );
+      } else {
+        listsStore.upsertList(undoDelete.listSnapshot, targetId);
+      }
       hapticService.selection();
       soundService.add({ force: true });
       undoDelete = null;
@@ -3153,10 +3287,26 @@
     if (undoDelete.listId !== list.id) return;
 
     if (undoDelete.originalListItems) {
+      // Merge restored snapshot into current items so concurrent live/remote
+      // additions are NEVER tombstoned by an Undo tap.
+      const snapById = new Map(
+        undoDelete.originalListItems.map((item) => [item.id, item]),
+      );
+      const currentIds = new Set(list.items.map((item) => item.id));
+      const mergedItems = list.items.map((item) =>
+        snapById.has(item.id) ? snapById.get(item.id) : item,
+      );
+      undoDelete.originalListItems.forEach((snapItem, idx) => {
+        if (!currentIds.has(snapItem.id)) {
+          const insertAt = Math.min(idx, mergedItems.length);
+          mergedItems.splice(insertAt, 0, snapItem);
+        }
+      });
+
       listsStore.upsertList(
         {
           ...list,
-          items: undoDelete.originalListItems,
+          items: mergedItems,
           updatedAt: new Date().toISOString(),
         },
         list.id,
@@ -3354,6 +3504,10 @@
       options !== null &&
       typeof options === "object" &&
       options.keepAdding === true;
+    const fromBlur =
+      options !== null &&
+      typeof options === "object" &&
+      options.fromBlur === true;
 
     if (isCommittingDraft && !keepAdding) {
       return false;
@@ -3407,15 +3561,18 @@
         didAdd = true;
 
         // Colon shorthand ("Audio gear:") creates the parent, unzips it, and
-        // drops the cursor straight into "+ Add step".
+        // drops the cursor straight into "+ Add step" (only on explicit Enter
+        // submit — never steal focus away if the user blurred by clicking another item).
         if (isColonParent && result.itemId) {
           draftItemActive = false;
           draftAfterItemId = null;
           draftItemText = "";
           clearDraftActivity();
-          setExpanded(result.itemId, true);
-          await tick();
-          bumpSubFocus(result.itemId);
+          if (!fromBlur) {
+            setExpanded(result.itemId, true);
+            await tick();
+            bumpSubFocus(result.itemId);
+          }
           return true;
         }
 
@@ -3800,6 +3957,7 @@
         role="menu"
         aria-label={`Options for ${list.name || "this list"}`}
         style="top: {manageMenuPos.top}px; right: {manageMenuPos.right}px;"
+        on:focusout={handleManagePopoverFocusOut}
         transition:fade={{ duration: 130 }}
       >
         {#if checkableActiveItems.length >= 2}

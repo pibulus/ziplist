@@ -428,6 +428,11 @@ export class ListRoom {
       // shareable-link password. The plaintext still travels in the link
       // itself (that's how collaborators join), so this is at-rest only.
       await this.ctx.storage.put("passwordHash", await hashPassword(password));
+      await this.ctx.storage.delete("password");
+    } else {
+      // Clear any leftover hash from an expired passcode room before opening.
+      await this.ctx.storage.delete("passwordHash");
+      await this.ctx.storage.delete("password");
     }
 
     return json({
@@ -544,6 +549,10 @@ export class ListRoom {
 
   private async saveRoomMetadata(metadata: LiveRoomMetadata) {
     await this.ctx.storage.put("roomMetadata", metadata);
+    const expiresAtMs = Date.parse(metadata.expiresAt);
+    if (Number.isFinite(expiresAtMs) && expiresAtMs > Date.now()) {
+      await this.ctx.storage.setAlarm(expiresAtMs);
+    }
   }
 
   private async touchRoomMetadata(metadata: LiveRoomMetadata | null) {
