@@ -52,7 +52,7 @@ const CSP = [
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "media-src 'self' blob:",
-  `connect-src 'self' https://hits.madebypablo.app https://ziplist-rooms.pibulus.workers.dev wss://ziplist-rooms.pibulus.workers.dev${dev ? " ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*" : ""}`,
+  `connect-src 'self' https://hits.madebypablo.app https://vault.talktype.app https://ziplist-rooms.pibulus.workers.dev wss://ziplist-rooms.pibulus.workers.dev${dev ? " ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*" : ""}`,
   "worker-src 'self' blob:",
   "manifest-src 'self'",
   "base-uri 'self'",
