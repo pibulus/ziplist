@@ -447,4 +447,56 @@ console.log("▶ Testing listMergeService LWW-Element-Set merge engine...");
   );
 }
 
+// Test: 1-level subItems survive live-room sanitization and merge commutatively across devices
+{
+  const deviceA = {
+    id: "p1",
+    text: "Immich cleanup",
+    checked: false,
+    updatedAt: 5000,
+    subItems: [
+      { id: "s1", text: "Back up drive", done: true, updatedAt: 5000 },
+      { id: "s2", text: "Run dedupe", done: false, updatedAt: 1000 },
+    ],
+  };
+  const deviceB = {
+    id: "p1",
+    text: "Immich cleanup",
+    checked: false,
+    updatedAt: 5100,
+    subItems: [
+      { id: "s1", text: "Back up drive", done: false, updatedAt: 1000 },
+      { id: "s2", text: "Run dedupe", done: true, updatedAt: 5100 },
+      { id: "s3", text: "Sort albums", done: false, updatedAt: 5100 },
+    ],
+  };
+
+  const ab = mergeSingleItem(deviceA, deviceB);
+  const ba = mergeSingleItem(deviceB, deviceA);
+  assert.deepEqual(ab.subItems, ba.subItems, "subItems merge must be commutative");
+  assert.equal(ab.subItems.find((s) => s.id === "s1").done, true);
+  assert.equal(ab.subItems.find((s) => s.id === "s2").done, true);
+  assert.equal(ab.subItems.find((s) => s.id === "s3").text, "Sort albums");
+
+  const sanitized = sanitizeLiveListData({
+    id: "live-sub",
+    name: "Studio",
+    items: [
+      {
+        ...ab,
+        subItems: [
+          ...ab.subItems,
+          // Nested subItems inside a sub-item must be stripped (strictly 1 level)
+          { id: "s4", text: "Verify", done: false, subItems: [{ id: "bad", text: "nope", done: false }] },
+        ],
+      },
+    ],
+  });
+  assert.equal(sanitized.items[0].subItems.length, 4);
+  assert.equal(sanitized.items[0].subItems[3].subItems, undefined);
+  console.log(
+    "  ✓ 1-level subItems merge commutatively and survive live-room sanitization",
+  );
+}
+
 console.log("✅ All listMergeService tests passed successfully!");

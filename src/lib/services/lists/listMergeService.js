@@ -79,6 +79,67 @@ function getCheckTimestamp(item) {
   return Date.parse(item.completedAt) || 0;
 }
 
+function mergeSubItems(localSubs, incomingSubs, localParentTime, incomingParentTime) {
+  const hasLocal = Array.isArray(localSubs) && localSubs.length > 0;
+  const hasIncoming = Array.isArray(incomingSubs) && incomingSubs.length > 0;
+  if (!hasLocal && !hasIncoming) return undefined;
+  if (!hasLocal) return incomingSubs.map((s) => ({ ...s }));
+  if (!hasIncoming) return localSubs.map((s) => ({ ...s }));
+
+  // Deterministic order: anchor to whichever parent had the newer edit so
+  // merge(A, B) and merge(B, A) always converge identically.
+  const incomingNewer = incomingParentTime > localParentTime;
+  const primary = incomingNewer ? incomingSubs : localSubs;
+  const secondary = incomingNewer ? localSubs : incomingSubs;
+
+  const localMap = new Map(localSubs.map((s) => [s.id, s]));
+  const incomingMap = new Map(incomingSubs.map((s) => [s.id, s]));
+  const orderedIds = [];
+  const seen = new Set();
+
+  for (const s of primary) {
+    if (s?.id && !seen.has(s.id)) {
+      seen.add(s.id);
+      orderedIds.push(s.id);
+    }
+  }
+  for (const s of secondary) {
+    if (s?.id && !seen.has(s.id)) {
+      seen.add(s.id);
+      orderedIds.push(s.id);
+    }
+  }
+
+  const merged = [];
+  for (const id of orderedIds) {
+    const a = localMap.get(id);
+    const b = incomingMap.get(id);
+    if (a && b) {
+      const aTime = typeof a.updatedAt === "number" ? a.updatedAt : localParentTime;
+      const bTime = typeof b.updatedAt === "number" ? b.updatedAt : incomingParentTime;
+      if (bTime > aTime) {
+        merged.push({ ...b, updatedAt: bTime });
+      } else if (aTime > bTime) {
+        merged.push({ ...a, updatedAt: aTime });
+      } else {
+        // Exact tie: commutative resolution (done: true wins, lexicographically larger text wins)
+        merged.push({
+          id,
+          text: a.text >= b.text ? a.text : b.text,
+          done: Boolean(a.done || b.done),
+          updatedAt: aTime,
+        });
+      }
+    } else if (a) {
+      merged.push({ ...a });
+    } else if (b) {
+      merged.push({ ...b });
+    }
+  }
+
+  return merged.length > 0 ? merged : undefined;
+}
+
 /**
  * Merge two single items with matching IDs using field-level LWW.
  * Checking off an item does NOT overwrite independent text edits made on another screen.
@@ -131,7 +192,14 @@ export function mergeSingleItem(localItem, incomingItem) {
     }
   }
 
-  return {
+  const subItems = mergeSubItems(
+    localItem.subItems,
+    incomingItem.subItems,
+    localTime,
+    incomingTime,
+  );
+
+  const merged = {
     ...localItem,
     ...incomingItem,
     text,
@@ -141,6 +209,14 @@ export function mergeSingleItem(localItem, incomingItem) {
     checkedAt: Math.max(localCompletedTime, incomingCompletedTime) || undefined,
     updatedAt: Math.max(localTime, incomingTime),
   };
+
+  if (subItems) {
+    merged.subItems = subItems;
+  } else {
+    delete merged.subItems;
+  }
+
+  return merged;
 }
 
 /**

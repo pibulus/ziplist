@@ -15,67 +15,160 @@ const CHECKED_MARKS = ["[x]", "[X]", "[✓]", "✓", "✔", "☑"];
 export function listToText(list) {
   if (!list?.items?.length) return `${list?.name || "List"}\n`;
 
-  const lines = list.items.map(
-    (item) => `- [${item.checked ? "x" : " "}] ${item.text}`,
-  );
+  const lines = [];
+  for (const item of list.items) {
+    lines.push(`- [${item.checked ? "x" : " "}] ${item.text}`);
+    if (Array.isArray(item.subItems) && item.subItems.length > 0) {
+      for (const sub of item.subItems) {
+        if (!sub?.text) continue;
+        lines.push(`  - [${sub.done ? "x" : " "}] ${sub.text}`);
+      }
+    }
+  }
   return `${list.name || "List"}\n${lines.join("\n")}\n`;
 }
 
 /**
+ * Parse inline "Title: step 1, step 2, step 3" phrasing into a 1-level parent
+ * card with sub-items. Guards carefully against URLs, times (3:30), sections,
+ * and portals so ordinary text with colons is left alone.
+ */
+export function parseParentWithSteps(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^(?:##|→|->)/.test(trimmed)) return null;
+  if (/https?:\/\//i.test(trimmed)) return null;
+
+  const colonIdx = trimmed.indexOf(": ");
+  if (colonIdx <= 0 || colonIdx > 80) return null;
+
+  const parentText = trimmed.slice(0, colonIdx).trim();
+  const rest = trimmed.slice(colonIdx + 2).trim();
+  if (!parentText || !rest) return null;
+
+  // Require at least two comma/semicolon-separated steps so "Note: remember keys"
+  // stays a flat item while "Audio gear: cable, adapter, stand" nests cleanly.
+  const rawSteps = rest
+    .split(/\s*(?:,|;)\s+/)
+    .map((s) => s.replace(/^(?:and|&)\s+/i, "").trim())
+    .filter(Boolean);
+
+  if (rawSteps.length < 2) return null;
+
+  return {
+    text: parentText,
+    subItems: rawSteps.map((step) => ({ text: step, done: false })),
+  };
+}
+
+function parseLineContent(rawLine) {
+  let line = rawLine.trim();
+  if (!line) return null;
+
+  // Strip a leading bullet or numbering: -, *, •, –, 1., 1)
+  line = line.replace(/^([-*•–—]|\d+[.)])\s+/, "");
+
+  // Checkbox state, if the line carries one.
+  let checked = false;
+  const boxMatch = line.match(/^\[( |x|X|✓)\]\s*/);
+  if (boxMatch) {
+    checked = boxMatch[1].toLowerCase() === "x" || boxMatch[1] === "✓";
+    line = line.slice(boxMatch[0].length);
+  } else {
+    for (const mark of CHECKED_MARKS) {
+      if (line.startsWith(`${mark} `)) {
+        checked = true;
+        line = line.slice(mark.length + 1);
+        break;
+      }
+    }
+  }
+
+  line = line.trim();
+  return line ? { text: line, checked } : null;
+}
+
+/**
  * Read pasted text back into items. Forgiving on purpose — people paste
- * hyphens, asterisks, "1." numbering, emoji bullets, and checkbox marks, and
- * every one of those should just work.
+ * hyphens, asterisks, "1." numbering, emoji bullets, checkbox marks, indented
+ * sub-items (2+ spaces or tab), and "Parent: step 1, step 2" lines.
+ * Hard-capped at 1 level deep.
  */
 export function textToItems(text) {
   if (!text || typeof text !== "string") return [];
 
-  return text
-    .split(/\r?\n/)
-    .map((raw) => {
-      let line = raw.trim();
-      if (!line) return null;
+  const rawLines = text.split(/\r?\n/);
+  const items = [];
 
-      // Strip a leading bullet or numbering: -, *, •, –, 1., 1)
-      line = line.replace(/^([-*•–—]|\d+[.)])\s+/, "");
+  for (const raw of rawLines) {
+    if (!raw.trim()) continue;
+    const isIndented = /^(?:\t| {2,})/.test(raw);
+    const parsed = parseLineContent(raw);
+    if (!parsed) continue;
 
-      // Checkbox state, if the line carries one.
-      let checked = false;
-      const boxMatch = line.match(/^\[( |x|X|✓)\]\s*/);
-      if (boxMatch) {
-        checked = boxMatch[1].toLowerCase() === "x" || boxMatch[1] === "✓";
-        line = line.slice(boxMatch[0].length);
-      } else {
-        for (const mark of CHECKED_MARKS) {
-          if (line.startsWith(`${mark} `)) {
-            checked = true;
-            line = line.slice(mark.length + 1);
-            break;
-          }
-        }
+    if (isIndented && items.length > 0) {
+      const parent = items[items.length - 1];
+      if (!parent.subItems) parent.subItems = [];
+      if (parent.subItems.length < 25) {
+        parent.subItems.push({ text: parsed.text, done: parsed.checked });
       }
+      continue;
+    }
 
-      line = line.trim();
-      return line ? { text: line, checked } : null;
-    })
-    .filter(Boolean);
+    // Inline "Title: a, b, c" shorthand creates a 1-level parent + sub-items
+    const inlineNested = parseParentWithSteps(parsed.text);
+    if (inlineNested) {
+      items.push({
+        text: inlineNested.text,
+        checked: parsed.checked,
+        subItems: inlineNested.subItems.map((s) => ({
+          text: s.text,
+          done: parsed.checked || s.done,
+        })),
+      });
+      continue;
+    }
+
+    // Strip a trailing lone colon on a parent header when indented steps follow
+    items.push({ text: parsed.text, checked: parsed.checked });
+  }
+
+  // Clean trailing colon off any parent that actually collected indented sub-items
+  for (const item of items) {
+    if (item.subItems?.length && item.text.endsWith(":")) {
+      const stripped = item.text.slice(0, -1).trim();
+      if (stripped) item.text = stripped;
+    }
+  }
+
+  return items;
 }
 
 /**
  * A pasted block often leads with the list's own name — a first line with no
  * bullet, followed by bulleted ones. Treat that as the title, not an item.
+ * Exception: if the second line is indented under line 1 (e.g. "Audio gear:\n  - cable"),
+ * line 1 is a parent card, NOT the list title!
  */
 export function splitPastedList(text) {
   const lines = (text || "").split(/\r?\n/).filter((l) => l.trim());
   if (lines.length < 2) return { name: "", items: textToItems(text) };
 
-  const firstLooksLikeItem = /^([-*•–—]|\d+[.)]|\[)/.test(lines[0].trim());
+  const firstTrimmed = lines[0].trim();
+  const secondIsIndented = /^(?:\t| {2,})/.test(lines[1]);
+  if (secondIsIndented || firstTrimmed.endsWith(":")) {
+    return { name: "", items: textToItems(text) };
+  }
+
+  const firstLooksLikeItem = /^([-*•–—]|\d+[.)]|\[)/.test(firstTrimmed);
   const restAreItems = lines
     .slice(1)
     .some((l) => /^([-*•–—]|\d+[.)]|\[)/.test(l.trim()));
 
   if (!firstLooksLikeItem && restAreItems) {
     return {
-      name: lines[0].trim().slice(0, 60),
+      name: firstTrimmed.slice(0, 60),
       items: textToItems(lines.slice(1).join("\n")),
     };
   }

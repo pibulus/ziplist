@@ -45,12 +45,20 @@ export interface Env {
   };
 }
 
+export interface LiveSubItem {
+  id: string;
+  text: string;
+  done: boolean;
+  updatedAt?: number;
+}
+
 export interface LiveListItem {
   id: string;
   text: string;
   checked: boolean;
   order?: number;
   completedAt?: string;
+  subItems?: LiveSubItem[];
 }
 
 export interface ListData {

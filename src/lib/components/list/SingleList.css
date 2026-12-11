@@ -3985,3 +3985,350 @@ html[data-list-first="true"] .zl-item-move-panel {
     transform: none;
   }
 }
+
+/* ── 1-Level "Unzipped" Sub-Items (One Card, One Shadow) ─────────────── */
+.zl-item-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.zl-sub-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.24rem;
+  min-height: 30px;
+  padding: 0.18rem 0.5rem;
+  border-radius: 9999px;
+  border: 1.5px solid #1e1714;
+  background: #fffef7;
+  color: #1e1714;
+  font-family: "Space Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 1.5px 1.5px 0 #1e1714;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.zl-sub-progress-pill:hover,
+.zl-sub-progress-pill:focus-visible {
+  background: color-mix(in srgb, var(--zl-item-accent, #62c9e8) 26%, #fffef7);
+  transform: translateY(-1px);
+  box-shadow: 2px 2px 0 #1e1714;
+  outline: none;
+}
+
+.zl-sub-progress-pill:active {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+.zl-sub-progress-pill.is-open {
+  background: color-mix(in srgb, var(--zl-item-accent, #62c9e8) 32%, #fffef7);
+}
+
+.zl-sub-progress-pill.is-complete {
+  background: color-mix(in srgb, #52c785 32%, #fffef7);
+}
+
+.zl-sub-progress-pill.is-pulsing {
+  animation: zl-sub-badge-pop 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes zl-sub-badge-pop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.zl-sub-progress-caret {
+  display: inline-block;
+  font-size: 0.72rem;
+  line-height: 1;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.zl-sub-progress-pill.is-open .zl-sub-progress-caret {
+  transform: rotate(180deg);
+}
+
+/* Quiet "+ step" affordance visible ONLY while editing an existing flat card */
+.zl-edit-add-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0.2rem 0.55rem;
+  border-radius: 9999px;
+  border: 1.5px solid #1e1714;
+  background: #fbf1e4;
+  color: #1e1714;
+  font-family: "Space Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 1.5px 1.5px 0 #1e1714;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.14s ease;
+}
+
+.zl-edit-add-step-btn:hover,
+.zl-edit-add-step-btn:focus-visible {
+  background: color-mix(in srgb, var(--zl-item-accent, #ffb000) 28%, #fffef7);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+/* Unzipped inner pocket inside the SAME #1e1714-bordered card */
+.zl-item.is-unzipped {
+  border-color: #1e1714;
+}
+
+.zl-sub-tray {
+  grid-column: 1 / -1;
+  margin: 0.55rem -0.85rem -0.85rem;
+  padding: 0.5rem 0.85rem 0.6rem;
+  border-top: 1.5px solid rgba(30, 23, 20, 0.18);
+  background: rgba(255, 254, 247, 0.92);
+  border-radius: 0 0 calc(var(--zl-item-border-radius, 20px) - 2px)
+    calc(var(--zl-item-border-radius, 20px) - 2px);
+  cursor: default;
+}
+
+.zl-sub-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.zl-sub-item {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 36px;
+  padding: 0.18rem 0.25rem;
+  border-radius: 10px;
+  transition:
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.zl-sub-item:hover {
+  background: color-mix(in srgb, var(--zl-item-accent, #62c9e8) 12%, transparent);
+}
+
+.zl-sub-item.fate-picked {
+  background: color-mix(
+    in srgb,
+    var(--zl-item-accent, var(--zl-vibe-control-bg, #ffb000)) 38%,
+    #fffef7
+  );
+  box-shadow: inset 0 0 0 1.5px #1e1714;
+  animation: zl-fate-spotlight 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.zl-sub-checkbox-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+}
+
+.zl-sub-checkbox {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.zl-sub-checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 7px;
+  border: 2px solid #1e1714;
+  background: #fffef7;
+  color: transparent;
+  transition:
+    background-color 0.15s ease,
+    transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+    color 0.15s ease;
+}
+
+.zl-sub-checkbox:checked + .zl-sub-checkbox-box {
+  background: linear-gradient(
+    135deg,
+    var(--zl-checkbox-checked-gradient-start, #ff6ac2),
+    var(--zl-checkbox-checked-gradient-end, #ffb000)
+  );
+  color: #1e1714;
+  transform: scale(1.04);
+}
+
+.zl-sub-checkbox:focus-visible + .zl-sub-checkbox-box {
+  outline: 2px solid #1e1714;
+  outline-offset: 2px;
+}
+
+.zl-sub-text {
+  font-family: "Space Mono", monospace;
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.32;
+  color: #1e1714;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.zl-sub-item.is-done .zl-sub-text {
+  color: var(--zl-text-color-disabled, #7d7269);
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--zl-primary-color, #ff6ac2);
+}
+
+.zl-sub-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: #5c514a;
+  font-size: 1rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.zl-sub-item:hover .zl-sub-remove-btn,
+.zl-sub-item:focus-within .zl-sub-remove-btn,
+.zl-sub-remove-btn:focus-visible {
+  opacity: 0.85;
+}
+
+@media (hover: none) {
+  .zl-sub-remove-btn {
+    opacity: 0.55;
+  }
+}
+
+.zl-sub-remove-btn:hover {
+  opacity: 1;
+  background: color-mix(in srgb, #ff8a7a 26%, #fffef7);
+  color: #1e1714;
+}
+
+.zl-sub-composer {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.25rem;
+  padding: 0.15rem 0.25rem;
+  border-radius: 10px;
+}
+
+.zl-sub-composer-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  font-family: "Space Mono", monospace;
+  font-size: 1rem;
+  font-weight: 900;
+  color: #5c514a;
+}
+
+input.zl-sub-input[type="text"],
+.zl-sub-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0.25rem 0.15rem !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  color: #1e1714;
+  caret-color: var(--zl-vibe-caret, #f472b6);
+  font-family: "Space Mono", monospace;
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.32;
+}
+
+input.zl-sub-input[type="text"]:focus,
+input.zl-sub-input[type="text"]:focus-visible {
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  background: transparent !important;
+}
+
+.zl-sub-input::placeholder {
+  color: #7d7269;
+  font-weight: 600;
+}
+
+@media (max-width: 480px) {
+  .zl-sub-tray {
+    margin: 0.35rem -0.5rem -0.25rem;
+    padding: 0.4rem 0.5rem 0.45rem;
+    border-radius: 0 0 12px 12px;
+  }
+
+  .zl-sub-progress-pill {
+    min-height: 28px;
+    padding: 0.14rem 0.42rem;
+    font-size: 0.68rem;
+  }
+
+  .zl-sub-text,
+  input.zl-sub-input[type="text"],
+  .zl-sub-input {
+    font-size: 0.92rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zl-sub-progress-pill.is-pulsing,
+  .zl-sub-item.fate-picked {
+    animation: none !important;
+  }
+}

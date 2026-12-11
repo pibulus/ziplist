@@ -35,6 +35,79 @@
   export let activeTagFilter = null;
   export let isSettling = false;
   export let currentListName = "";
+  // ── 1-Level "Unzipped" Sub-Items ────────────────────────────────────────
+  export let isExpanded = false;
+  export let subDraftText = "";
+  export let focusSubInputKey = 0;
+  export let subPulseKey = 0;
+  export let fatePickedSubItemId = null;
+  export let onToggleExpand = () => {};
+  export let onStartAddStep = () => {};
+  export let onAddSubItem = () => {};
+  export let onToggleSubItem = () => {};
+  export let onRemoveSubItem = () => {};
+  export let onPromoteSubItem = () => {};
+  export let onPromoteSubDraft = () => {};
+  export let onCancelSubDraft = () => {};
+
+  let subInputNode = null;
+  let lastHandledFocusKey = 0;
+  $: if (
+    isExpanded &&
+    focusSubInputKey > 0 &&
+    focusSubInputKey !== lastHandledFocusKey
+  ) {
+    lastHandledFocusKey = focusSubInputKey;
+    requestAnimationFrame(() => {
+      subInputNode?.focus?.({ preventScroll: true });
+      subInputNode?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    });
+  }
+
+  $: subItems = Array.isArray(item.subItems) ? item.subItems : [];
+  $: hasSubItems = subItems.length > 0;
+  $: doneSubCount = subItems.filter((s) => s.done).length;
+  $: canUnzip = !isSection && !isPortal;
+
+  function submitSubDraft() {
+    const text = subDraftText.trim();
+    if (!text) return;
+    const added = onAddSubItem(item.id, text);
+    if (added !== false) {
+      subDraftText = "";
+      requestAnimationFrame(() => {
+        subInputNode?.focus?.({ preventScroll: true });
+      });
+    }
+  }
+
+  function handleSubInputKeydown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submitSubDraft();
+    } else if (event.key === "Tab" && event.shiftKey) {
+      event.preventDefault();
+      const text = subDraftText.trim();
+      subDraftText = "";
+      onPromoteSubDraft(item.id, text);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      subDraftText = "";
+      subInputNode?.blur?.();
+      onCancelSubDraft(item.id);
+    }
+  }
+
+  function handleSubInputBlur() {
+    const text = subDraftText.trim();
+    if (text) {
+      onAddSubItem(item.id, text);
+      subDraftText = "";
+    } else if (!hasSubItems) {
+      onCancelSubDraft(item.id);
+    }
+  }
 
   let showMoveTargets = false;
   $: if (!isMoving) showMoveTargets = false;
@@ -329,6 +402,42 @@
 </div>
 
 <div class="zl-item-side">
+  {#if isEditing && canUnzip}
+    <button
+      type="button"
+      class="zl-edit-add-step-btn"
+      data-swipe-ignore="true"
+      title="Add a sub-step inside this card"
+      aria-label={`Add step to ${item.text}`}
+      on:pointerdown|preventDefault
+      on:click|stopPropagation={() => onStartAddStep(item.id)}
+    >
+      + step
+    </button>
+  {/if}
+
+  {#if !isEditing && hasSubItems && canUnzip}
+    {#key subPulseKey}
+      <button
+        type="button"
+        class="zl-sub-progress-pill"
+        class:is-open={isExpanded}
+        class:is-complete={doneSubCount === subItems.length && subItems.length > 0}
+        class:is-pulsing={subPulseKey > 0}
+        data-swipe-ignore="true"
+        aria-expanded={isExpanded}
+        aria-label={isExpanded
+          ? `Collapse ${subItems.length} steps for ${item.text} (${doneSubCount} done)`
+          : `Expand ${subItems.length} steps for ${item.text} (${doneSubCount} done)`}
+        title={isExpanded ? "Zip shut" : "Unzip steps"}
+        on:click|stopPropagation={() => onToggleExpand(item.id)}
+      >
+        <span class="zl-sub-progress-count">{doneSubCount}/{subItems.length}</span>
+        <span class="zl-sub-progress-caret" aria-hidden="true">▾</span>
+      </button>
+    {/key}
+  {/if}
+
   {#if !isEditing}
     <button
       type="button"
@@ -561,5 +670,92 @@
         </div>
       </div>
     {/if}
+  </div>
+{/if}
+
+{#if isExpanded && canUnzip}
+  <div
+    class="zl-sub-tray"
+    data-swipe-ignore="true"
+    transition:slide={{ duration: 200, easing: cubicOut }}
+  >
+    {#if subItems.length > 0}
+      <ul class="zl-sub-list" role="list" aria-label={`Steps for ${item.text}`}>
+        {#each subItems as sub (sub.id)}
+          <li
+            class="zl-sub-item"
+            class:is-done={sub.done}
+            class:fate-picked={fatePickedSubItemId === sub.id}
+            role="listitem"
+          >
+            <label class="zl-sub-checkbox-wrap">
+              <input
+                type="checkbox"
+                class="zl-sub-checkbox"
+                checked={sub.done}
+                aria-label={sub.done
+                  ? `Mark step "${sub.text}" incomplete`
+                  : `Mark step "${sub.text}" complete`}
+                on:change={(event) => onToggleSubItem(item.id, sub.id, event)}
+                on:keydown={(event) => {
+                  if (event.key === "Tab" && event.shiftKey) {
+                    event.preventDefault();
+                    onPromoteSubItem(item.id, sub.id);
+                  }
+                }}
+              />
+              <span class="zl-sub-checkbox-box" aria-hidden="true">
+                <svg
+                  class="zl-sub-check-svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M5 13l4.2 4.2L19 7"
+                    stroke="currentColor"
+                    stroke-width="3.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+            </label>
+            <span class="zl-sub-text">{sub.text}</span>
+            <button
+              type="button"
+              class="zl-sub-remove-btn"
+              data-swipe-ignore="true"
+              title="Remove step"
+              aria-label={`Remove step ${sub.text}`}
+              on:click|stopPropagation={() => onRemoveSubItem(item.id, sub.id)}
+            >
+              ×
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    <div class="zl-sub-composer">
+      <span class="zl-sub-composer-plus" aria-hidden="true">+</span>
+      <input
+        bind:this={subInputNode}
+        bind:value={subDraftText}
+        type="text"
+        class="zl-sub-input"
+        autocomplete="off"
+        autocorrect="on"
+        autocapitalize="sentences"
+        spellcheck="false"
+        maxlength="140"
+        placeholder="Add step..."
+        aria-label={`Add a step to ${item.text}`}
+        on:keydown={handleSubInputKeydown}
+        on:blur={handleSubInputBlur}
+      />
+    </div>
   </div>
 {/if}

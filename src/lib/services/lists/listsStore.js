@@ -362,6 +362,40 @@ function repaintRetiredColor(list) {
   return replacement ? { ...list, ...replacement } : list;
 }
 
+function normalizeSubItems(rawSubItems) {
+  if (!Array.isArray(rawSubItems) || rawSubItems.length === 0) {
+    return undefined;
+  }
+  const now = Date.now();
+  const seenIds = new Set();
+  const clean = [];
+  for (const sub of rawSubItems) {
+    if (clean.length >= 25) break;
+    const rawText = typeof sub === "string" ? sub : sub?.text;
+    const text = normalizeItemText(rawText);
+    if (!text) continue;
+    let id =
+      typeof sub === "object" && sub && typeof sub.id === "string" && sub.id
+        ? sub.id
+        : crypto.randomUUID();
+    if (seenIds.has(id)) id = crypto.randomUUID();
+    seenIds.add(id);
+    clean.push({
+      id,
+      text,
+      done: typeof sub === "object" && sub ? Boolean(sub.done) : false,
+      updatedAt:
+        typeof sub === "object" &&
+        sub &&
+        typeof sub.updatedAt === "number" &&
+        Number.isFinite(sub.updatedAt)
+          ? sub.updatedAt
+          : now,
+    });
+  }
+  return clean.length > 0 ? clean : undefined;
+}
+
 function normalizeListRecord(rawList, index = 0) {
   const list = repaintRetiredColor(rawList);
   const items = Array.isArray(list?.items) ? list.items : [];
@@ -370,14 +404,20 @@ function normalizeListRecord(rawList, index = 0) {
   const migratedItems = isPristineStarterList({ ...list, items })
     ? items.filter((item) => item.id !== "starter-portal")
     : items;
-  const normalizedItems = migratedItems.map((item) =>
-    item && typeof item === "object"
-      ? {
-          ...item,
-          tags: Array.isArray(item.tags) ? normalizeTags(item.tags) : [],
-        }
-      : item,
-  );
+  const normalizedItems = migratedItems.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const subItems = normalizeSubItems(item.subItems);
+    const next = {
+      ...item,
+      tags: Array.isArray(item.tags) ? normalizeTags(item.tags) : [],
+    };
+    if (subItems) {
+      next.subItems = subItems;
+    } else {
+      delete next.subItems;
+    }
+    return next;
+  });
   const timestamp = new Date().toISOString();
   const palette = getListPaletteForRecord(list, index);
   const name =
@@ -976,11 +1016,13 @@ function createListsStore() {
             }
 
             const nowTime = Date.now();
+            const normalizedSubs = normalizeSubItems(options?.subItems);
             const newItem = {
               id: crypto.randomUUID(),
               text: normalizedText,
               checked: false,
               tags,
+              ...(normalizedSubs ? { subItems: normalizedSubs } : {}),
               addedAt: nowTime, // entry-date sort key
               updatedAt: nowTime,
             };
@@ -1061,11 +1103,16 @@ function createListsStore() {
               .map((entry) => {
                 const raw = typeof entry === "string" ? entry : entry?.text;
                 const { text: bodyText, tags } = extractTags(raw, vocab);
+                const subItems =
+                  typeof entry === "object" && entry
+                    ? normalizeSubItems(entry.subItems)
+                    : undefined;
                 return {
                   text: normalizeItemText(bodyText),
                   checked:
                     typeof entry === "string" ? false : Boolean(entry?.checked),
                   tags: tags.length ? tags : normalizeTags(entry?.tags, vocab),
+                  subItems,
                 };
               })
               .filter((entry) => entry.text.length > 0)
@@ -1085,6 +1132,7 @@ function createListsStore() {
               text: entry.text,
               checked: entry.checked,
               tags: entry.tags ?? [],
+              ...(entry.subItems ? { subItems: entry.subItems } : {}),
               order: list.items.length + index, // Add order field to maintain sort order
               addedAt: stamp + index, // entry-date sort key (index keeps batch order)
               updatedAt: stamp + index,
@@ -1152,17 +1200,28 @@ function createListsStore() {
               items: withCompletedLast(
                 list.items.map((item) => {
                   if (item.id === itemId) {
-                    const now = new Date().toISOString();
+                    const nowMs = Date.now();
+                    const nowIso = new Date(nowMs).toISOString();
+                    const nextChecked = !item.checked;
+                    const nextSubItems =
+                      Array.isArray(item.subItems) && item.subItems.length > 0
+                        ? item.subItems.map((sub) => ({
+                            ...sub,
+                            done: nextChecked,
+                            updatedAt: nowMs,
+                          }))
+                        : item.subItems;
                     return {
                       ...item,
-                      checked: !item.checked,
+                      checked: nextChecked,
+                      ...(nextSubItems ? { subItems: nextSubItems } : {}),
                       // Add completedAt timestamp when checked, remove it when unchecked
-                      completedAt: !item.checked ? now : undefined,
+                      completedAt: nextChecked ? nowIso : undefined,
                       // Stamped on BOTH directions: an uncheck clears
                       // completedAt, so without this a synced uncheck has no
                       // time and the other device's stale tick always wins.
-                      checkedAt: Date.now(),
-                      updatedAt: Date.now(),
+                      checkedAt: nowMs,
+                      updatedAt: nowMs,
                     };
                   }
                   return item;
@@ -1177,6 +1236,248 @@ function createListsStore() {
     });
 
     persistToStorage();
+  }
+
+  // ── 1-Level Sub-Items ("Unzipped" Cards) ────────────────────────────────
+  function addSubItem(itemId, text, listId = null) {
+    const normalizedText = normalizeItemText(text);
+    if (!normalizedText) {
+      return createLimitResult("Add a few words first.", "empty");
+    }
+
+    let result = createLimitResult("Could not add step.", "not-found");
+
+    update((state) => {
+      const targetListId = listId || state.activeListId;
+      return {
+        ...state,
+        lists: state.lists.map((list) => {
+          if (list.id !== targetListId) return list;
+          let changed = false;
+          const nowMs = Date.now();
+          const nextItems = list.items.map((item) => {
+            if (item.id !== itemId) return item;
+            const existingSubs = Array.isArray(item.subItems)
+              ? item.subItems
+              : [];
+            if (existingSubs.length >= 25) {
+              result = createLimitResult(
+                "Up to 25 steps per card.",
+                "max-sub-items",
+              );
+              return item;
+            }
+            const newSub = {
+              id: crypto.randomUUID(),
+              text: normalizedText,
+              done: false,
+              updatedAt: nowMs,
+            };
+            changed = true;
+            result = createSuccessResult({ subItemId: newSub.id });
+            return {
+              ...item,
+              // Adding an open step to a completed card reopens the parent.
+              checked: false,
+              completedAt: undefined,
+              checkedAt: item.checked ? nowMs : item.checkedAt,
+              subItems: [...existingSubs, newSub],
+              updatedAt: nowMs,
+            };
+          });
+          if (!changed) return list;
+          return {
+            ...list,
+            items: withCompletedLast(nextItems),
+            updatedAt: new Date(nowMs).toISOString(),
+          };
+        }),
+      };
+    });
+
+    if (result.ok) persistCriticalChange();
+    return result;
+  }
+
+  function toggleSubItem(itemId, subItemId, listId = null) {
+    let outcome = {
+      ok: false,
+      done: false,
+      parentAutoCompleted: false,
+      parentReopened: false,
+    };
+
+    update((state) => {
+      const targetListId = listId || state.activeListId;
+      return {
+        ...state,
+        lists: state.lists.map((list) => {
+          if (list.id !== targetListId) return list;
+          let changed = false;
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+
+          const nextItems = list.items.map((item) => {
+            if (item.id !== itemId || !Array.isArray(item.subItems)) return item;
+            let foundSub = false;
+            const nextSubs = item.subItems.map((sub) => {
+              if (sub.id !== subItemId) return sub;
+              foundSub = true;
+              const nextDone = !sub.done;
+              outcome.done = nextDone;
+              return { ...sub, done: nextDone, updatedAt: nowMs };
+            });
+            if (!foundSub) return item;
+
+            changed = true;
+            outcome.ok = true;
+
+            const allDone =
+              nextSubs.length > 0 && nextSubs.every((sub) => sub.done);
+            const wasChecked = Boolean(item.checked);
+
+            if (allDone && !wasChecked) {
+              outcome.parentAutoCompleted = true;
+              return {
+                ...item,
+                subItems: nextSubs,
+                checked: true,
+                completedAt: nowIso,
+                checkedAt: nowMs,
+                updatedAt: nowMs,
+              };
+            }
+            if (!allDone && wasChecked) {
+              outcome.parentReopened = true;
+              return {
+                ...item,
+                subItems: nextSubs,
+                checked: false,
+                completedAt: undefined,
+                checkedAt: nowMs,
+                updatedAt: nowMs,
+              };
+            }
+
+            return {
+              ...item,
+              subItems: nextSubs,
+              updatedAt: nowMs,
+            };
+          });
+
+          if (!changed) return list;
+          return {
+            ...list,
+            items: withCompletedLast(nextItems),
+            updatedAt: nowIso,
+          };
+        }),
+      };
+    });
+
+    if (outcome.ok) persistToStorage();
+    return outcome;
+  }
+
+  function removeSubItem(itemId, subItemId, listId = null) {
+    let removed = false;
+    update((state) => {
+      const targetListId = listId || state.activeListId;
+      return {
+        ...state,
+        lists: state.lists.map((list) => {
+          if (list.id !== targetListId) return list;
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          let changed = false;
+          const nextItems = list.items.map((item) => {
+            if (item.id !== itemId || !Array.isArray(item.subItems)) return item;
+            const nextSubs = item.subItems.filter((sub) => sub.id !== subItemId);
+            if (nextSubs.length === item.subItems.length) return item;
+            changed = true;
+            removed = true;
+            const next = { ...item, updatedAt: nowMs };
+            if (nextSubs.length > 0) {
+              next.subItems = nextSubs;
+              if (!item.checked && nextSubs.every((s) => s.done)) {
+                next.checked = true;
+                next.completedAt = nowIso;
+                next.checkedAt = nowMs;
+              }
+            } else {
+              delete next.subItems;
+            }
+            return next;
+          });
+          if (!changed) return list;
+          return {
+            ...list,
+            items: withCompletedLast(nextItems),
+            updatedAt: nowIso,
+          };
+        }),
+      };
+    });
+    if (removed) persistToStorage();
+    return removed;
+  }
+
+  function promoteSubItem(itemId, subItemId, listId = null) {
+    let promotedId = null;
+    update((state) => {
+      const targetListId = listId || state.activeListId;
+      return {
+        ...state,
+        lists: state.lists.map((list) => {
+          if (list.id !== targetListId) return list;
+          const parentIndex = list.items.findIndex((i) => i.id === itemId);
+          if (parentIndex === -1) return list;
+          const parent = list.items[parentIndex];
+          if (!Array.isArray(parent.subItems)) return list;
+          const targetSub = parent.subItems.find((s) => s.id === subItemId);
+          if (!targetSub) return list;
+
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const remainingSubs = parent.subItems.filter(
+            (s) => s.id !== subItemId,
+          );
+          const updatedParent = { ...parent, updatedAt: nowMs };
+          if (remainingSubs.length > 0) {
+            updatedParent.subItems = remainingSubs;
+          } else {
+            delete updatedParent.subItems;
+          }
+
+          const promotedItem = {
+            id: crypto.randomUUID(),
+            text: targetSub.text,
+            checked: Boolean(targetSub.done),
+            ...(targetSub.done ? { completedAt: nowIso, checkedAt: nowMs } : {}),
+            tags: [],
+            addedAt: nowMs,
+            updatedAt: nowMs,
+          };
+          promotedId = promotedItem.id;
+
+          const nextItems = [
+            ...list.items.slice(0, parentIndex),
+            updatedParent,
+            promotedItem,
+            ...list.items.slice(parentIndex + 1),
+          ];
+
+          return {
+            ...list,
+            items: withCompletedLast(nextItems),
+            updatedAt: nowIso,
+          };
+        }),
+      };
+    });
+    if (promotedId) persistCriticalChange();
+    return promotedId;
   }
 
   // Edit an item's text
@@ -1661,6 +1962,10 @@ function createListsStore() {
     addItem,
     addItems,
     toggleItem,
+    addSubItem,
+    toggleSubItem,
+    removeSubItem,
+    promoteSubItem,
     editItem,
     removeItem,
     moveItem,

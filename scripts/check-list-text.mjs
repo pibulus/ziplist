@@ -69,6 +69,51 @@ assert.deepEqual(textToItems(""), []);
 assert.deepEqual(textToItems(null), []);
 assert.deepEqual(textToItems("   \n  \n"), []);
 
+// 1-level nested sub-items: indented export + round-trip import
+const nestedList = {
+  name: "Gig Prep",
+  items: [
+    {
+      text: "Audio gear",
+      checked: false,
+      subItems: [
+        { id: "s1", text: "XLR cable", done: true },
+        { id: "s2", text: "DI box", done: false },
+      ],
+    },
+    { text: "Setlist", checked: false },
+  ],
+};
+const nestedText = listToText(nestedList);
+const nestedBack = splitPastedList(nestedText);
+assert.equal(nestedBack.name, "Gig Prep");
+assert.equal(nestedBack.items.length, 2);
+assert.deepEqual(nestedBack.items[0].subItems, [
+  { text: "XLR cable", done: true },
+  { text: "DI box", done: false },
+]);
+
+// Inline "Title: a, b, c" pattern nests cleanly, while times/URLs stay flat
+const inlineParsed = textToItems(
+  "Immich cleanup: back up drive, run dedupe, sort albums\nCall Sam at 3:30\nCheck https://ziplist.app",
+);
+assert.equal(inlineParsed.length, 3);
+assert.equal(inlineParsed[0].text, "Immich cleanup");
+assert.deepEqual(inlineParsed[0].subItems, [
+  { text: "back up drive", done: false },
+  { text: "run dedupe", done: false },
+  { text: "sort albums", done: false },
+]);
+assert.equal(inlineParsed[1].subItems, undefined);
+assert.equal(inlineParsed[2].subItems, undefined);
+
+// Colon header + indented bullets without a list title stays 1 parent card
+const colonIndented = splitPastedList("Audio gear:\n  - cable\n  - stand");
+assert.equal(colonIndented.name, "");
+assert.equal(colonIndented.items.length, 1);
+assert.equal(colonIndented.items[0].text, "Audio gear");
+assert.equal(colonIndented.items[0].subItems.length, 2);
+
 console.log("✓ list text checks passed");
 console.log(
   listToText(list)

@@ -14,6 +14,7 @@
   import {
     splitPastedList,
     listToText,
+    parseParentWithSteps,
   } from "$lib/services/lists/listTextFormat.js";
   import { normalizeTags, tagColour } from "$lib/services/lists/itemTags";
   import { notePwaMoment } from "$lib/services/pwa/installMoments.js";
@@ -186,10 +187,170 @@
   let touchDragAutoScrollFrame = null;
   let touchDragListenersAttached = false;
   let fatePickedItemId = null;
+  let fatePickedSubItemId = null;
   let fatePickTimer = null;
   let diceRolling = false;
   let diceRollTimer = null;
   const celebrationTimers = new Set();
+
+  // Strictly local UI state for 1-level "Unzipped" cards — never synced across Live Rooms.
+  let expandedIds = new Set();
+  let subDraftTexts = {};
+  let subFocusKeys = {};
+  let subPulseKeys = {};
+  const lastKnownSubDoneCounts = new Map();
+  const autoZipTimers = new Map();
+
+  function setExpanded(itemId, open) {
+    if (!itemId) return;
+    const next = new Set(expandedIds);
+    if (open) {
+      next.add(itemId);
+    } else {
+      next.delete(itemId);
+    }
+    expandedIds = next;
+  }
+
+  function toggleExpandItem(itemId) {
+    if (!itemId) return;
+    const willOpen = !expandedIds.has(itemId);
+    setExpanded(itemId, willOpen);
+    hapticService.selection();
+    soundService.select();
+  }
+
+  function bumpSubFocus(itemId) {
+    subFocusKeys = {
+      ...subFocusKeys,
+      [itemId]: (subFocusKeys[itemId] || 0) + 1,
+    };
+  }
+
+  function handleStartAddStep(itemId) {
+    if (editingItemId === itemId) {
+      saveItemEdit();
+    }
+    movingItemId = null;
+    setExpanded(itemId, true);
+    bumpSubFocus(itemId);
+    hapticService.selection();
+    soundService.select();
+  }
+
+  function handleAddSubItem(itemId, text) {
+    const res = listsService.addSubItem(itemId, text, list.id);
+    if (!res?.ok) {
+      showListStatus(res?.message || "Could not add step.", false, 2200);
+      soundService.locked();
+      return false;
+    }
+    soundService.add({ force: true });
+    hapticService.selection();
+    return true;
+  }
+
+  function handleToggleSubItem(itemId, subItemId, event) {
+    const res = listsService.toggleSubItem(itemId, subItemId, list.id);
+    if (!res?.ok) return;
+    if (res.parentAutoCompleted) {
+      markRecentlyToggled(itemId);
+      markItemSettling(itemId);
+      soundService.check?.({ force: true }) || soundService.add({ force: true });
+      hapticService.notification("success");
+      if (isLive) liveListsService.broadcastItemChecked(list.id, itemId);
+      void celebrate("item", getConfettiOrigin(event));
+      const existingTimer = autoZipTimers.get(itemId);
+      if (existingTimer) clearTimeout(existingTimer);
+      const timer = setTimeout(() => {
+        autoZipTimers.delete(itemId);
+        setExpanded(itemId, false);
+      }, 620);
+      autoZipTimers.set(itemId, timer);
+    } else if (res.parentReopened) {
+      markRecentlyToggled(itemId);
+      markItemSettling(itemId);
+      soundService.uncheck?.() || soundService.select();
+      hapticService.selection();
+    } else if (res.done) {
+      soundService.select();
+      hapticService.selection();
+    } else {
+      soundService.uncheck?.() || soundService.select();
+      hapticService.selection();
+    }
+  }
+
+  function handleRemoveSubItem(itemId, subItemId) {
+    const removed = listsService.removeSubItem(itemId, subItemId, list.id);
+    if (removed) {
+      soundService.delete();
+      hapticService.selection();
+    }
+  }
+
+  function handlePromoteSubItem(itemId, subItemId) {
+    const promotedId = listsService.promoteSubItem(itemId, subItemId, list.id);
+    if (promotedId) {
+      soundService.select();
+      hapticService.selection();
+      showListStatus("Promoted to top level", true, 1800);
+    }
+  }
+
+  async function handlePromoteSubDraft(parentId, pendingText) {
+    const parent = list.items.find((i) => i.id === parentId);
+    if (!parent?.subItems?.length) {
+      setExpanded(parentId, false);
+    }
+    if (pendingText) {
+      const res = listsService.addItem(pendingText, list.id, {
+        afterItemId: parentId,
+        position: "bottom",
+      });
+      if (res?.ok) {
+        soundService.add({ force: true });
+        hapticService.selection();
+        await startDraftItem({ afterItemId: res.itemId });
+        return;
+      }
+    }
+    await startDraftItem({ afterItemId: parentId });
+  }
+
+  function handleCancelSubDraft(parentId) {
+    const parent = list.items.find((i) => i.id === parentId);
+    if (!parent?.subItems?.length) {
+      setExpanded(parentId, false);
+    }
+  }
+
+  // Live Room progress pulse: when a collaborator updates a sub-item inside a
+  // card that is zipped shut locally, pulse its X/Y badge with a spring pop.
+  $: if (hasMounted && Array.isArray(list?.items)) {
+    let nextPulses = null;
+    const seenIds = new Set();
+    for (const item of list.items) {
+      if (!item?.id) continue;
+      seenIds.add(item.id);
+      const subs = Array.isArray(item.subItems) ? item.subItems : null;
+      const sig = subs
+        ? `${subs.filter((s) => s.done).length}/${subs.length}`
+        : "";
+      if (lastKnownSubDoneCounts.has(item.id)) {
+        const prevSig = lastKnownSubDoneCounts.get(item.id);
+        if (prevSig !== sig && sig && !expandedIds.has(item.id)) {
+          if (!nextPulses) nextPulses = { ...subPulseKeys };
+          nextPulses[item.id] = Date.now();
+        }
+      }
+      lastKnownSubDoneCounts.set(item.id, sig);
+    }
+    for (const oldId of lastKnownSubDoneCounts.keys()) {
+      if (!seenIds.has(oldId)) lastKnownSubDoneCounts.delete(oldId);
+    }
+    if (nextPulses) subPulseKeys = nextPulses;
+  }
 
   // Props
   export let listId = null;
@@ -251,6 +412,9 @@
       dragOverItemId = null;
       dragOverPosition = "before";
       fatePickedItemId = null;
+      fatePickedSubItemId = null;
+      expandedIds = new Set();
+      lastKnownSubDoneCounts.clear();
     }
     previousListIdentity = list.id;
     isLive = liveListsService.isLive(list.id);
@@ -361,6 +525,8 @@
     if (fatePickTimer) clearTimeout(fatePickTimer);
     if (diceRollTimer) clearTimeout(diceRollTimer);
     clearCelebrationTimers();
+    autoZipTimers.forEach((timer) => clearTimeout(timer));
+    autoZipTimers.clear();
     clearTouchDragLongPressTimer();
     stopTouchDragAutoScroll();
     removeTouchDragListeners();
@@ -1389,7 +1555,7 @@
 
     if (
       event.target?.closest?.(
-        ".zl-checkbox-wrapper, .zl-item-more-button, .zl-item-tag, .zl-item-tray, .zl-item-portal-text, input",
+        ".zl-checkbox-wrapper, .zl-item-more-button, .zl-item-tag, .zl-item-tray, .zl-item-portal-text, .zl-sub-tray, .zl-sub-progress-pill, .zl-edit-add-step-btn, input",
       )
     ) {
       return;
@@ -1770,10 +1936,26 @@
       }, 420);
     });
 
+    // Fate synergy: if the picked card has unchecked sub-items, auto-unzip it
+    // and spotlight one concrete unchecked step instead of a vague bucket.
+    const openSubs = Array.isArray(chosen.subItems)
+      ? chosen.subItems.filter((s) => !s.done)
+      : [];
+    const chosenSub =
+      openSubs.length > 0
+        ? openSubs[Math.floor(Math.random() * openSubs.length)]
+        : null;
+
+    if (chosenSub) {
+      setExpanded(chosen.id, true);
+    }
+
     fatePickedItemId = chosen.id;
+    fatePickedSubItemId = chosenSub ? chosenSub.id : null;
     if (fatePickTimer) clearTimeout(fatePickTimer);
     fatePickTimer = setTimeout(() => {
       fatePickedItemId = null;
+      fatePickedSubItemId = null;
       fatePickTimer = null;
     }, 5200);
 
@@ -1782,7 +1964,13 @@
       block: "nearest",
     });
 
-    showListStatus(`Fate picks: ${chosen.text}`, true, 5200);
+    showListStatus(
+      chosenSub
+        ? `Fate picks: ${chosen.text} → ${chosenSub.text}`
+        : `Fate picks: ${chosen.text}`,
+      true,
+      5200,
+    );
     hapticService.impact("medium");
     soundService.add({ force: true });
   }
@@ -2115,7 +2303,10 @@
 
     const { name, items: parsedItems } = splitPastedList(raw);
     const lines = name ? [name, ...parsedItems] : parsedItems;
-    if (lines.length < 2) return;
+    const hasNestedCard = lines.some(
+      (entry) => typeof entry === "object" && entry?.subItems?.length > 0,
+    );
+    if (lines.length < 2 && !hasNestedCard) return;
 
     event.preventDefault();
     const beforeIds = new Set(list.items.map((i) => i.id));
@@ -2870,6 +3061,15 @@
                 ...item,
                 checked: false,
                 completedAt: undefined,
+                ...(Array.isArray(item.subItems) && item.subItems.length > 0
+                  ? {
+                      subItems: item.subItems.map((sub) => ({
+                        ...sub,
+                        done: false,
+                        updatedAt: Date.now(),
+                      })),
+                    }
+                  : {}),
               }
             : item,
         ),
@@ -2901,7 +3101,12 @@
     const newListId = createResult.listId;
     if (list.items && list.items.length > 0) {
       listsStore.addItems(
-        list.items.map(({ text, checked, tags }) => ({ text, checked, tags })),
+        list.items.map(({ text, checked, tags, subItems }) => ({
+          text,
+          checked,
+          tags,
+          ...(Array.isArray(subItems) && subItems.length ? { subItems } : {}),
+        })),
         newListId,
       );
     }
@@ -3155,7 +3360,20 @@
     }
 
     const rawTrimmed = draftItemText.trim();
-    const newText = /^(?:##|\u2192|->)\s*$/.test(rawTrimmed) ? "" : rawTrimmed;
+    const isColonParent =
+      rawTrimmed.length > 1 &&
+      rawTrimmed.endsWith(":") &&
+      !/^(?:##|→|->)/.test(rawTrimmed) &&
+      !/https?:\/\/$/i.test(rawTrimmed);
+    const inlineNested = !isColonParent ? parseParentWithSteps(rawTrimmed) : null;
+    const cleanedCandidate = isColonParent
+      ? rawTrimmed.slice(0, -1).trim()
+      : inlineNested
+        ? inlineNested.text
+        : rawTrimmed;
+    const newText = /^(?:##|\u2192|->)\s*$/.test(cleanedCandidate)
+      ? ""
+      : cleanedCandidate;
     let didAdd = false;
 
     isCommittingDraft = true;
@@ -3164,6 +3382,7 @@
         const result = listsService.addItem(newText, list.id, {
           afterItemId: draftAfterItemId,
           position: "bottom",
+          ...(inlineNested ? { subItems: inlineNested.subItems } : {}),
         });
         if (!result?.ok) {
           showListStatus(result?.message || "That item needs one more try.");
@@ -3186,6 +3405,23 @@
         }
         soundService.add({ force: true });
         didAdd = true;
+
+        // Colon shorthand ("Audio gear:") creates the parent, unzips it, and
+        // drops the cursor straight into "+ Add step".
+        if (isColonParent && result.itemId) {
+          draftItemActive = false;
+          draftAfterItemId = null;
+          draftItemText = "";
+          clearDraftActivity();
+          setExpanded(result.itemId, true);
+          await tick();
+          bumpSubFocus(result.itemId);
+          return true;
+        }
+
+        if (inlineNested && result.itemId) {
+          setExpanded(result.itemId, true);
+        }
       }
 
       hapticService.selection();
@@ -3224,8 +3460,32 @@
     soundService.close();
   }
 
-  function handleDraftItemKeyDown(event) {
+  async function handleDraftItemKeyDown(event) {
     if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Tab" && !event.shiftKey) {
+      // Tab inside the new-item composer nests the draft into the checkable
+      // card directly above (hard-capped at 1 level deep).
+      const anchor = draftAfterItemId
+        ? activeItems.find((i) => i.id === draftAfterItemId && isCheckableItem(i))
+        : [...activeItems].reverse().find((i) => isCheckableItem(i));
+      if (anchor) {
+        event.preventDefault();
+        const carriedText = draftItemText.trim();
+        draftItemActive = false;
+        draftAfterItemId = null;
+        draftItemText = "";
+        clearDraftActivity();
+        setExpanded(anchor.id, true);
+        if (carriedText) {
+          subDraftTexts = { ...subDraftTexts, [anchor.id]: carriedText };
+        }
+        soundService.select();
+        hapticService.selection();
+        await tick();
+        bumpSubFocus(anchor.id);
+      }
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       // Keep the draft open on Enter for rapid-fire adds; blur/Escape close it.
@@ -3936,7 +4196,9 @@
                 item && recentlyEditedItems.has(item.id),
               )}
               class:fate-picked={!entry.isDraft &&
-                fatePickedItemId === item?.id}
+                fatePickedItemId === item?.id &&
+                !fatePickedSubItemId}
+              class:is-unzipped={!entry.isDraft && Boolean(item && expandedIds.has(item.id))}
               class:settling={Boolean(item && settlingItemIds.has(item.id))}
               class:touch-placeholder={!entry.isDraft &&
                 touchDragItemId === item?.id}
@@ -4007,6 +4269,21 @@
                   onNavigateToPortal={handlePortalClick}
                   onFilterTag={toggleActiveTagFilter}
                   {activeTagFilter}
+                  isExpanded={expandedIds.has(item.id)}
+                  bind:subDraftText={subDraftTexts[item.id]}
+                  focusSubInputKey={subFocusKeys[item.id] || 0}
+                  subPulseKey={subPulseKeys[item.id] || 0}
+                  fatePickedSubItemId={fatePickedItemId === item.id
+                    ? fatePickedSubItemId
+                    : null}
+                  onToggleExpand={toggleExpandItem}
+                  onStartAddStep={handleStartAddStep}
+                  onAddSubItem={handleAddSubItem}
+                  onToggleSubItem={handleToggleSubItem}
+                  onRemoveSubItem={handleRemoveSubItem}
+                  onPromoteSubItem={handlePromoteSubItem}
+                  onPromoteSubDraft={handlePromoteSubDraft}
+                  onCancelSubDraft={handleCancelSubDraft}
                 />
               {/if}
             </li>
@@ -4101,7 +4378,9 @@
               class:drag-over-after={dragOverItemId === item.id &&
                 dragOverPosition === "after"}
               class:just-edited={recentlyEditedItems.has(item.id)}
-              class:fate-picked={fatePickedItemId === item.id}
+              class:fate-picked={fatePickedItemId === item.id &&
+                !fatePickedSubItemId}
+              class:is-unzipped={expandedIds.has(item.id)}
               class:settling={settlingItemIds.has(item.id)}
               class:touch-placeholder={touchDragItemId === item.id}
               draggable={!item.checked &&
@@ -4152,6 +4431,21 @@
                 onNavigateToPortal={handlePortalClick}
                 onFilterTag={toggleActiveTagFilter}
                 {activeTagFilter}
+                isExpanded={expandedIds.has(item.id)}
+                bind:subDraftText={subDraftTexts[item.id]}
+                focusSubInputKey={subFocusKeys[item.id] || 0}
+                subPulseKey={subPulseKeys[item.id] || 0}
+                fatePickedSubItemId={fatePickedItemId === item.id
+                  ? fatePickedSubItemId
+                  : null}
+                onToggleExpand={toggleExpandItem}
+                onStartAddStep={handleStartAddStep}
+                onAddSubItem={handleAddSubItem}
+                onToggleSubItem={handleToggleSubItem}
+                onRemoveSubItem={handleRemoveSubItem}
+                onPromoteSubItem={handlePromoteSubItem}
+                onPromoteSubDraft={handlePromoteSubDraft}
+                onCancelSubDraft={handleCancelSubDraft}
               />
             </li>
           {/each}

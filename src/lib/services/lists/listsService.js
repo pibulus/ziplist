@@ -4,6 +4,7 @@ import {
   getItemDedupeKey,
   LIST_COLOR_PRESETS,
 } from "./listsStore";
+import { parseParentWithSteps } from "./listTextFormat.js";
 import { get } from "svelte/store";
 
 // "Blue List", "Pink List", … — a list still wearing one of these has never
@@ -225,7 +226,12 @@ export class ListsService {
     // pass dropped tags and could misalign with addItems' dedupe.
     if (list.items && list.items.length > 0) {
       listsStore.addItems(
-        list.items.map(({ text, checked, tags }) => ({ text, checked, tags })),
+        list.items.map(({ text, checked, tags, subItems }) => ({
+          text,
+          checked,
+          tags,
+          ...(Array.isArray(subItems) && subItems.length ? { subItems } : {}),
+        })),
         newListId,
       );
     }
@@ -255,7 +261,14 @@ export class ListsService {
    * @private
    */
   _addItemsToActiveList(items, listId = null) {
-    const result = listsStore.addItems(items, listId);
+    const expanded = (items || []).map((entry) => {
+      if (typeof entry === "string") {
+        const nested = parseParentWithSteps(entry);
+        if (nested) return nested;
+      }
+      return entry;
+    });
+    const result = listsStore.addItems(expanded, listId);
     this._announceListNotice(result);
     return result;
   }
@@ -286,6 +299,22 @@ export class ListsService {
    */
   toggleItem(itemId, listId = null) {
     listsStore.toggleItem(itemId, listId);
+  }
+
+  addSubItem(itemId, text, listId = null) {
+    return listsStore.addSubItem(itemId, text, listId);
+  }
+
+  toggleSubItem(itemId, subItemId, listId = null) {
+    return listsStore.toggleSubItem(itemId, subItemId, listId);
+  }
+
+  removeSubItem(itemId, subItemId, listId = null) {
+    return listsStore.removeSubItem(itemId, subItemId, listId);
+  }
+
+  promoteSubItem(itemId, subItemId, listId = null) {
+    return listsStore.promoteSubItem(itemId, subItemId, listId);
   }
 
   /**

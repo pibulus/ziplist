@@ -47,6 +47,7 @@ export const LIVE_ROOM_TTL_MS = Object.freeze({
 
 export const LIVE_LIST_LIMITS = Object.freeze({
   MAX_ITEMS: 120,
+  MAX_SUB_ITEMS: 25,
   MAX_ITEM_TEXT_LENGTH: 140,
   MAX_LIST_NAME_LENGTH: 64,
   MAX_ID_LENGTH: 128,
@@ -142,6 +143,33 @@ function sanitizeLiveItem(item, index) {
       .filter(Boolean)
       .slice(0, 4);
     if (tags.length) sanitized.tags = tags;
+  }
+
+  // Strictly 1-level-deep sub-items ("Unzipped" cards). Whitelisted explicitly
+  // so live rooms never strip nested steps on broadcast.
+  if (Array.isArray(item.subItems) && item.subItems.length) {
+    const subItems = item.subItems
+      .slice(0, LIVE_LIST_LIMITS.MAX_SUB_ITEMS)
+      .map((sub) => {
+        if (!isRecord(sub)) return null;
+        const subId = normalizeString(sub.id, LIVE_LIST_LIMITS.MAX_ID_LENGTH);
+        const subText = normalizeString(
+          sub.text,
+          LIVE_LIST_LIMITS.MAX_ITEM_TEXT_LENGTH,
+        );
+        if (!subId || !subText) return null;
+        const cleanSub = {
+          id: subId,
+          text: subText,
+          done: sub.done === true,
+        };
+        if (typeof sub.updatedAt === "number" && Number.isFinite(sub.updatedAt)) {
+          cleanSub.updatedAt = sub.updatedAt;
+        }
+        return cleanSub;
+      })
+      .filter(Boolean);
+    if (subItems.length) sanitized.subItems = subItems;
   }
 
   return sanitized;
