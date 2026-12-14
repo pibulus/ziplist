@@ -21,6 +21,7 @@
   } from "$lib/services/vaultHashStorage.js";
   import { extractPairingInput } from "$lib/services/realtime/qrHandshakeService.js";
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
+  import { hydrateContributorPassport } from "$lib/services/contributorPass.js";
   import {
     applyPasskeyInputEvent,
     toEmailAvatarDataUri,
@@ -57,6 +58,8 @@
   let emailInputEl;
 
   let confirmingDisconnect = false;
+  let isHydratingPassport = false;
+  let hydrationStatus = "idle";
   let passportExpiry = null;
   let passportIsLifetime = false;
   let passportStamps = [];
@@ -286,6 +289,31 @@
     soundService?.select?.();
   }
 
+  async function hydrateMissingPasskey() {
+    if (!browser) return;
+    syncStoredPassport();
+    if (parseFourWordPasskey(passportCode)?.phrase) {
+      hydrationStatus = "ready";
+      isHydratingPassport = false;
+      return;
+    }
+    isHydratingPassport = true;
+    hydrationStatus = "loading";
+    try {
+      const result = await hydrateContributorPassport();
+      syncStoredPassport();
+      if (parseFourWordPasskey(passportCode)?.phrase) {
+        hydrationStatus = "ready";
+      } else if (result?.status === "offline") {
+        hydrationStatus = "offline";
+      } else {
+        hydrationStatus = "invalid";
+      }
+    } finally {
+      isHydratingPassport = false;
+    }
+  }
+
   onMount(() => {
     if (!browser) return;
     window.addEventListener("ziplist-passport-changed", syncStoredPassport);
@@ -303,6 +331,12 @@
     }
 
     syncStoredPassport();
+    if (
+      ($isContributor || passportCode) &&
+      !parseFourWordPasskey(passportCode)?.phrase
+    ) {
+      void hydrateMissingPasskey();
+    }
     return () =>
       window.removeEventListener(
         "ziplist-passport-changed",
@@ -412,8 +446,10 @@
         {#if isUnlockedView}
           {#if justSynced}
             🎉 Device <span class="zl-marker">Linked!</span>
-          {:else}
+          {:else if hasPasskey || isHydratingPassport}
             Passport <span class="zl-marker">Ready</span>
+          {:else}
+            Link <span class="zl-marker">Passport</span>
           {/if}
         {:else}
           Connect <span class="zl-marker">Passport</span>
@@ -423,8 +459,13 @@
         {#if isUnlockedView}
           {#if hasPasskey}
             Tap passkey to copy · flip for QR
+          {:else if isHydratingPassport}
+            Loading Passport card…
+          {:else if hydrationStatus === "offline"}
+            Reconnect once to load this Passport card, or enter a 4-word passkey
+            below.
           {:else}
-            Enter the 4-word passkey below to link another device.
+            Enter a 4-word passkey below to finish linking this Passport.
           {/if}
         {:else}
           Flip the Passport on another screen for QR or enter the 4-word passkey
@@ -444,6 +485,15 @@
             statusLabel={mintedStatusLabel}
             stamps={passportStamps}
           />
+        </div>
+      {:else if isHydratingPassport}
+        <div class="flex justify-center py-1">
+          <div
+            class="flex aspect-[1.586/1] w-full max-w-[340px] items-center justify-center rounded-2xl border-2 border-[#1e1714]/20 bg-[#fbf1e4] px-4 text-xs font-extrabold text-[#5c514a]"
+            aria-busy="true"
+          >
+            Syncing 4-word passkey…
+          </div>
         </div>
       {/if}
 
@@ -506,18 +556,60 @@
               {/if}
             </form>
           {/if}
-        {:else}
+
           <button
             type="button"
-            class="min-h-12 w-full rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-4 py-3 text-sm font-black text-[#1e1714] shadow-[3px_3px_0_#1e1714] transition-all hover:-translate-y-0.5 hover:bg-[#ff459b] hover:shadow-[4px_4px_0_#1e1714] active:translate-y-0.5 active:bg-[#e62e84] active:shadow-[1px_1px_0_#1e1714]"
+            class="min-h-11 w-full rounded-xl border-[1.5px] border-[#1e1714]/25 bg-[#f6efe2] px-4 py-2.5 text-sm font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.99]"
             aria-expanded={showWordsForm}
             on:click={toggleWordsForm}
           >
-            Link 4-word passkey
+            Use a different passkey
           </button>
-        {/if}
 
-        {#if showWordsForm}
+          {#if showWordsForm}
+            <form
+              class="flex w-full flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 shadow-[3px_3px_0px_#1e1714]"
+              on:submit|preventDefault={handleWordsRestore}
+            >
+              <label
+                for="page-passport-words-input"
+                class="text-left text-xs font-black text-[#1e1714]"
+              >
+                4-word passkey from another device:
+              </label>
+              <div class="flex gap-1.5">
+                <input
+                  id="page-passport-words-input"
+                  bind:this={wordsInputEl}
+                  value={wordsInput}
+                  on:input={(e) => (wordsInput = applyPasskeyInputEvent(e))}
+                  type="text"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  maxlength={MAX_PASSPORT_CODE_LENGTH}
+                  placeholder="e.g. velvet-octopus-drifts-by"
+                  class="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-3 py-2 text-base font-bold text-[#1e1714] focus:outline-none sm:text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={wordsBusy || !wordsInput.trim()}
+                  class="min-h-11 rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-3.5 py-2 text-xs font-black text-[#1e1714] shadow-[2px_2px_0px_#1e1714] transition hover:bg-[#ff459b] active:bg-[#e62e84] disabled:opacity-50"
+                >
+                  {wordsBusy ? "Checking..." : "Link"}
+                </button>
+              </div>
+              {#if wordsError}
+                <p
+                  class="text-left text-xs font-bold text-[#8f3a28]"
+                  aria-live="polite"
+                >
+                  {wordsError}
+                </p>
+              {/if}
+            </form>
+          {/if}
+        {:else if !isHydratingPassport}
           <form
             class="flex w-full flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 shadow-[3px_3px_0px_#1e1714]"
             on:submit|preventDefault={handleWordsRestore}
@@ -526,7 +618,7 @@
               for="page-passport-words-input"
               class="text-left text-xs font-black text-[#1e1714]"
             >
-              4-word passkey from another device:
+              4-word passkey:
             </label>
             <div class="flex gap-1.5">
               <input
@@ -559,6 +651,16 @@
               </p>
             {/if}
           </form>
+
+          {#if hydrationStatus === "offline"}
+            <button
+              type="button"
+              class="min-h-12 w-full rounded-xl border-2 border-[#1e1714] bg-[#ffbe0b] px-4 py-3 text-sm font-black text-[#1e1714] shadow-[3px_3px_0_#1e1714] transition-all hover:-translate-y-0.5 hover:bg-[#ffd04a] hover:shadow-[4px_4px_0_#1e1714] active:translate-y-0.5 active:bg-[#f2ac00] active:shadow-[1px_1px_0_#1e1714]"
+              on:click={hydrateMissingPasskey}
+            >
+              Retry loading card
+            </button>
+          {/if}
         {/if}
 
         <div class="pt-1">

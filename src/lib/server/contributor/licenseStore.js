@@ -7,6 +7,7 @@ import { PRICING } from "$lib/config/pricing.js";
 import {
   generateLicenseCode,
   generatePasskeyPhrase,
+  getContributorSecret,
   hashContributorCode,
   hashPasskeyPhrase,
   issueContributorToken,
@@ -92,20 +93,40 @@ function publicLicense(license) {
   return safeLicense;
 }
 
+const DISPLAY_CODE_RE =
+  /^(?:SS|ZL)-([A-F0-9]{4})-([A-F0-9]{4})-([A-F0-9]{4})$/i;
+
+function extractDisplayCodeHex(value) {
+  const match = DISPLAY_CODE_RE.exec(String(value ?? "").trim());
+  return match ? `${match[1]}${match[2]}${match[3]}`.toUpperCase() : "";
+}
+
+function sameDisplayCode(a, b) {
+  const left = extractDisplayCodeHex(a);
+  return left !== "" && left === extractDisplayCodeHex(b);
+}
+
 function codeCandidates(code) {
   if (!code) return [];
   const clean = code.toString().trim();
-  const stripped = clean.replace(/^ZL[-_\s]?/i, "").replace(/[-\s_]/g, "");
+  const stripped = clean
+    .replace(/^(?:SS|ZL)[-_\s]?/i, "")
+    .replace(/[-\s_]/g, "");
+  const withoutPrefix = clean.replace(/^(?:SS|ZL)[-_\s]?/i, "");
   const normalizedPhrase =
     parseFourWordPasskey(clean)?.phrase || normalizePasskeyPhrase(clean);
   const candidates = [
     clean,
     normalizedPhrase,
     clean.replace(/[-\s_]/g, ""),
-    clean.replace(/^ZL[-_\s]?/i, ""),
-    `ZL-${clean.replace(/^ZL[-_\s]?/i, "")}`,
+    withoutPrefix,
+    `SS-${withoutPrefix}`,
+    `ZL-${withoutPrefix}`,
   ].filter(Boolean);
   if (stripped.length === 12) {
+    candidates.push(
+      `SS-${stripped.slice(0, 4)}-${stripped.slice(4, 8)}-${stripped.slice(8, 12)}`,
+    );
     candidates.push(
       `ZL-${stripped.slice(0, 4)}-${stripped.slice(4, 8)}-${stripped.slice(8, 12)}`,
     );
@@ -163,19 +184,22 @@ export async function findLicenseById(id) {
   return matched ? publicLicense(matched) : null;
 }
 
-export async function findLicenseByCode(code) {
+export async function findLicenseByCode(
+  code,
+  { secret = getContributorSecret() } = {},
+) {
   if (!code) return null;
   const store = await readStore();
 
   const parsed = parseFourWordPasskey(code);
   if (parsed) {
     const kdfMatched = await lookupStoredLicenseByHash(
-      hashPasskeyPhrase(parsed.phrase),
+      hashPasskeyPhrase(parsed.phrase, secret),
       store,
     );
     if (kdfMatched) return publicLicense(kdfMatched);
     const legacyMatched = await lookupStoredLicenseByHash(
-      hashContributorCode(parsed.phrase),
+      hashContributorCode(parsed.phrase, secret),
       store,
     );
     if (legacyMatched) return publicLicense(legacyMatched);
@@ -183,7 +207,7 @@ export async function findLicenseByCode(code) {
   }
 
   for (const candidate of codeCandidates(code)) {
-    const candidateHash = hashContributorCode(candidate);
+    const candidateHash = hashContributorCode(candidate, secret);
     const matched = await lookupStoredLicenseByHash(candidateHash, store);
     if (matched) return publicLicense(matched);
   }
@@ -257,7 +281,8 @@ export async function createLicenseForCheckout(checkout) {
       createdAt: now,
       expiresAt: isLifetime
         ? null
-        : new Date(
+        : checkout.expiresAt ||
+          new Date(
             Date.parse(now) + PRICING.termDays * 24 * 60 * 60 * 1000,
           ).toISOString(),
       redeemedAt: null,
@@ -377,6 +402,206 @@ export async function redeemLicenseByPasskey(rawPhrase) {
   const parsed = parseFourWordPasskey(rawPhrase);
   if (!parsed) return null;
   return redeemStoredLicense(parsed.phrase);
+}
+
+async function migrateLicenseRecordToCurrent(existingLicense) {
+  if (
+    !existingLicense ||
+    existingLicense.status !== "active" ||
+    !existingLicense.checkoutId
+  ) {
+    return null;
+  }
+  if (isLicenseExpired(existingLicense)) {
+    return { expired: true, license: publicLicense(existingLicense) };
+  }
+
+  const phrase = generatePasskeyPhrase(existingLicense.checkoutId);
+  const code = generateLicenseCode(phrase);
+  const codeHash = hashContributorCode(code);
+  const phraseHash = hashPasskeyPhrase(phrase);
+  let indexTarget = { phraseHash, codeHash };
+
+  const migratedLicense = await mutateWithCas(
+    storage,
+    STORE_KEY,
+    async (raw) => {
+      const store = normalizeLicenseStore(raw);
+      const idx = store.licenses.findIndex(
+        (item) =>
+          item.id === existingLicense.id ||
+          item.checkoutId === existingLicense.checkoutId,
+      );
+      const now = new Date().toISOString();
+      const base = idx >= 0 ? store.licenses[idx] : existingLicense;
+      const updated = {
+        ...base,
+        codeHash,
+        phraseHash,
+        tier: base.tier || "contributor",
+        status: "active",
+        redeemedAt: base.redeemedAt || now,
+        lastSeenAt: now,
+      };
+      if (idx >= 0) {
+        store.licenses[idx] = updated;
+      } else {
+        store.licenses.push(updated);
+      }
+      store.passkeys[passkeyKey(phraseHash)] = codeHash;
+      indexTarget = { phraseHash, codeHash };
+      return { nextData: store, result: publicLicense(updated) };
+    },
+  );
+
+  if (indexTarget) {
+    await indexPasskey(indexTarget.phraseHash, indexTarget.codeHash);
+  }
+
+  return {
+    license: migratedLicense,
+    code,
+    phrase,
+  };
+}
+
+/**
+ * Upgrade/hydrate a browser holding a cryptographically verified ZipList
+ * contributor token (current SOFTSTACK_PASSPORT_SECRET or legacy
+ * CONTRIBUTOR_LICENSE_SECRET) onto a canonical Passport v2 4-word passkey.
+ */
+export async function upgradeAuthenticatedTokenLicense({
+  rawCode = "",
+  tokenClaims,
+  rawToken = "",
+  isLegacySecret = false,
+  legacySecret = null,
+  allowFallbackUpgrade = false,
+} = {}) {
+  if (!tokenClaims || tokenClaims.tier !== "contributor") return null;
+
+  const cleanCode = String(rawCode ?? "").trim();
+  const isDisplayCode = Boolean(extractDisplayCodeHex(cleanCode));
+
+  if (cleanCode && isDisplayCode) {
+    let matchedLicense = await findLicenseByCode(cleanCode);
+    if (!matchedLicense && legacySecret) {
+      matchedLicense = await findLicenseByCode(cleanCode, {
+        secret: legacySecret,
+      });
+    }
+
+    if (matchedLicense) {
+      const generatedCode = matchedLicense.checkoutId
+        ? generateLicenseCode(matchedLicense.checkoutId)
+        : "";
+      const legacyGeneratedId =
+        legacySecret && matchedLicense.checkoutId
+          ? licenseIdForCheckout(matchedLicense.checkoutId, legacySecret)
+          : "";
+      const ownsLicense = Boolean(
+        matchedLicense.checkoutId &&
+        (tokenClaims.sub === matchedLicense.id ||
+          tokenClaims.sub === matchedLicense.checkoutId ||
+          (legacyGeneratedId && tokenClaims.sub === legacyGeneratedId) ||
+          generatedCode === tokenClaims.sub ||
+          sameDisplayCode(generatedCode, tokenClaims.sub) ||
+          sameDisplayCode(cleanCode, tokenClaims.sub)),
+      );
+      if (!ownsLicense || matchedLicense.status !== "active") {
+        return { forbidden: true };
+      }
+      if (isLicenseExpired(matchedLicense)) {
+        return { expired: true, license: matchedLicense };
+      }
+
+      const migrated = await migrateLicenseRecordToCurrent(matchedLicense);
+      if (!migrated) return { forbidden: true };
+      if (migrated.expired) return migrated;
+      return {
+        ...migrated,
+        migrated: Boolean(
+          isLegacySecret || !sameDisplayCode(cleanCode, migrated.code),
+        ),
+      };
+    }
+  }
+
+  if (tokenClaims.sub) {
+    const store = await readStore();
+    const byId = store.licenses.find(
+      (candidate) =>
+        candidate.id === tokenClaims.sub ||
+        candidate.checkoutId === tokenClaims.sub,
+    );
+    if (byId) {
+      if (byId.status !== "active") return { forbidden: true };
+      if (isLicenseExpired(byId)) {
+        return { expired: true, license: publicLicense(byId) };
+      }
+      if (byId.checkoutId) {
+        const migrated = await migrateLicenseRecordToCurrent(byId);
+        if (migrated) {
+          if (migrated.expired) return migrated;
+          return {
+            ...migrated,
+            migrated: Boolean(
+              isLegacySecret ||
+              !cleanCode ||
+              !sameDisplayCode(cleanCode, migrated.code),
+            ),
+          };
+        }
+      }
+    }
+  }
+
+  const canFallback =
+    allowFallbackUpgrade ||
+    isLegacySecret ||
+    !cleanCode ||
+    tokenClaims.source === "manual-code";
+  if (!canFallback) return null;
+
+  const isLifetime = Boolean(
+    tokenClaims.lifetime === true ||
+    tokenClaims.source === "voucher" ||
+    tokenClaims.source === "manual-code",
+  );
+  const tokenExpIso =
+    !isLifetime &&
+    typeof tokenClaims.exp === "number" &&
+    Number.isFinite(tokenClaims.exp)
+      ? new Date(tokenClaims.exp * 1000).toISOString()
+      : null;
+
+  const sub = typeof tokenClaims.sub === "string" ? tokenClaims.sub.trim() : "";
+  const migrationSeed =
+    sub && sub !== "manual-contributor-code"
+      ? `legacy_tok_${createHash("sha256")
+          .update(`sub:${sub}`)
+          .digest("hex")
+          .slice(0, 24)}`
+      : `legacy_manual_${createHash("sha256")
+          .update(`tok:${rawToken || sub || "manual"}`)
+          .digest("hex")
+          .slice(0, 24)}`;
+
+  const minted = await createLicenseForCheckout({
+    id: migrationSeed,
+    codeHash: hashContributorCode(generateLicenseCode(migrationSeed)),
+    provider: tokenClaims.source || "legacy-upgrade",
+    lifetime: isLifetime,
+    ...(tokenExpIso ? { expiresAt: tokenExpIso } : {}),
+  });
+  if (isLicenseExpired(minted.license)) {
+    return { expired: true, license: minted.license };
+  }
+
+  return {
+    ...minted,
+    migrated: true,
+  };
 }
 
 export function issueTokenForLicense(license) {

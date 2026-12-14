@@ -52,6 +52,20 @@ export function getContributorSecret() {
   );
 }
 
+/**
+ * Read-only legacy signing secret (pre-SoftStack migration).
+ * Used ONLY to verify and migrate already-issued ZipList contributor tokens
+ * from browsers unlocked before SOFTSTACK_PASSPORT_SECRET rolled out.
+ * Never used to sign new tokens or mint new licenses.
+ */
+export function getLegacyContributorSecret() {
+  const legacy = env.CONTRIBUTOR_LICENSE_SECRET?.trim();
+  if (!legacy || legacy.length < MIN_SECRET_LENGTH) return null;
+  const canonical = env.SOFTSTACK_PASSPORT_SECRET?.trim();
+  if (canonical && legacy === canonical) return null;
+  return legacy;
+}
+
 function base64url(value) {
   return Buffer.from(value).toString("base64url");
 }
@@ -224,4 +238,26 @@ export function verifyContributorToken(token, secret = getContributorSecret()) {
   }
 
   return body;
+}
+
+export function verifyContributorTokenWithLegacy(token) {
+  if (!token || typeof token !== "string") return null;
+  const currentSecret = getContributorSecret();
+  const currentClaims = verifyContributorToken(token, currentSecret);
+  if (currentClaims) {
+    return {
+      claims: currentClaims,
+      isLegacySecret: false,
+      secret: currentSecret,
+    };
+  }
+  const legacySecret = getLegacyContributorSecret();
+  if (!legacySecret) return null;
+  const legacyClaims = verifyContributorToken(token, legacySecret);
+  if (!legacyClaims) return null;
+  return {
+    claims: legacyClaims,
+    isLegacySecret: true,
+    secret: legacySecret,
+  };
 }

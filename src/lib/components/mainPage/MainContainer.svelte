@@ -146,6 +146,7 @@
 
     await tick();
 
+    window.dispatchEvent(new CustomEvent("ziplist-contributor-modal-opened"));
     soundService.open();
     modalService.openModal("contributor_modal");
   }

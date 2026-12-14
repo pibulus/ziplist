@@ -6,6 +6,7 @@
   import Toast from "$lib/components/Toast.svelte";
   import PwaInstallCard from "$lib/components/PwaInstallCard.svelte";
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
+  import { hydrateContributorPassport } from "$lib/services/contributorPass.js";
   import { firstVisitService } from "$lib/services/first-visit/firstVisitService.js";
 
   let { children } = $props();
@@ -20,6 +21,7 @@
   if (browser) {
     onMount(async () => {
       const handled = deviceSyncStore.init();
+      void hydrateContributorPassport();
       if (handled) {
         // A paired device already knows ZipList from the other one. Child
         // onMounts run first, so the intro's timer is already pending here.

@@ -1,10 +1,15 @@
 import { env } from "$env/dynamic/private";
 import { json } from "@sveltejs/kit";
-import { normalizeCode } from "$lib/softstack-passport/index.js";
+import {
+  normalizeCode,
+  parseFourWordPasskey,
+} from "$lib/softstack-passport/index.js";
 import { enforceRateLimit } from "$lib/server/rateLimiter.js";
 import {
   generateLicenseCode,
   generatePasskeyPhrase,
+  getLegacyContributorSecret,
+  verifyContributorTokenWithLegacy,
 } from "$lib/server/contributor/licenseCrypto.js";
 import {
   isContributorCodeValid,
@@ -20,11 +25,14 @@ import {
   issueTokenForLicense,
   recordPasskeyFailure,
   redeemLicenseByPasskey,
+  upgradeAuthenticatedTokenLicense,
 } from "$lib/server/contributor/licenseStore.js";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 const REDEEM_RATE_WINDOW_MS = 15 * 60_000;
 const REDEEM_RATE_LIMIT = 10;
+const DISPLAY_CODE_RE =
+  /^(?:SS|ZL)-([A-F0-9]{4})-([A-F0-9]{4})-([A-F0-9]{4})$/i;
 
 function getManualCodes() {
   return parseContributorCodes(
@@ -54,6 +62,79 @@ export async function POST(event) {
   try {
     const rawCode = (body?.phrase ?? body?.code ?? "").toString().trim();
     const normalizedCode = normalizeContributorCode(rawCode);
+    const isUpgradeRequest = body?.upgrade === true;
+    const rawToken =
+      event.request.headers.get("x-ziplist-contributor-token") ||
+      (typeof body?.token === "string" ? body.token.trim() : "");
+    const isFourWordInput = Boolean(rawCode && parseFourWordPasskey(rawCode));
+    const isDisplayCodeInput = Boolean(
+      rawCode && (normalizeCode(rawCode) || DISPLAY_CODE_RE.test(rawCode)),
+    );
+
+    // Authenticated Passport upgrade / phrase hydration path:
+    // Never hijacks an explicit 4-word passkey submission (switching Passports always works).
+    // Verifies either a canonical SOFTSTACK_PASSPORT_SECRET token or a read-only legacy
+    // CONTRIBUTOR_LICENSE_SECRET token and upgrades it onto a canonical v2 4-word passkey.
+    if (
+      rawToken &&
+      !isFourWordInput &&
+      (isUpgradeRequest || isDisplayCodeInput || !rawCode)
+    ) {
+      let verified = null;
+      try {
+        verified = verifyContributorTokenWithLegacy(rawToken);
+      } catch {
+        verified = null;
+      }
+
+      if (verified?.claims?.tier === "contributor") {
+        const upgraded = await upgradeAuthenticatedTokenLicense({
+          rawCode,
+          tokenClaims: verified.claims,
+          rawToken,
+          isLegacySecret: verified.isLegacySecret,
+          legacySecret: getLegacyContributorSecret(),
+          allowFallbackUpgrade:
+            isUpgradeRequest || verified.isLegacySecret || !rawCode,
+        });
+        if (upgraded?.expired) {
+          const when = upgraded.license?.expiresAt
+            ? new Date(upgraded.license.expiresAt).toISOString().slice(0, 10)
+            : "recently";
+          return json(
+            {
+              valid: false,
+              expired: true,
+              error: `This Passport lapsed on ${when}. Renew it and the lists open again.`,
+            },
+            { status: 401, headers: NO_STORE_HEADERS },
+          );
+        }
+        if (upgraded && !upgraded.forbidden) {
+          return json(
+            {
+              valid: true,
+              token: issueTokenForLicense(upgraded.license),
+              license: upgraded.license,
+              code: upgraded.code,
+              phrase: upgraded.phrase,
+              migrated: Boolean(upgraded.migrated),
+            },
+            { headers: NO_STORE_HEADERS },
+          );
+        }
+      } else if (isUpgradeRequest) {
+        return json(
+          {
+            valid: false,
+            code: "TOKEN_INVALID",
+            error:
+              "This Passport session could not be verified. Enter a 4-word passkey to link.",
+          },
+          { status: 401, headers: NO_STORE_HEADERS },
+        );
+      }
+    }
 
     if (!rawCode || !normalizedCode) {
       return json(
@@ -63,7 +144,7 @@ export async function POST(event) {
     }
 
     // Bare SS-/ZL- display IDs are public identifiers, never credentials.
-    if (normalizeCode(rawCode)) {
+    if (isDisplayCodeInput) {
       return json(
         {
           valid: false,
