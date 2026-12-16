@@ -22,7 +22,6 @@
   import SyncPresence from "$lib/components/ui/SyncPresence.svelte";
   import Confetti from "$lib/components/ui/Confetti.svelte";
   import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
-  import { readCustomPassportAvatar } from "$lib/softstack-passport/avatar.js";
   import {
     readStoredSupporterCode,
     saveStoredSupporterCode,
@@ -368,6 +367,8 @@
 
     try {
       const contributorToken = getContributorTokenSnapshot();
+      const { readCustomPassportAvatar } =
+        await import("$lib/softstack-passport/avatar.js");
       const customAvatar = readCustomPassportAvatar(undefined, AVATAR_KEY);
       const avatarDataUri = customAvatar
         ? await toEmailAvatarDataUri(customAvatar)

@@ -3,6 +3,8 @@
   import { soundService } from "$lib/services/infrastructure/soundService";
   import { isContributor } from "$lib";
 
+  export let openingPassport = false;
+
   const dispatch = createEventDispatcher();
   /* Standardized 44px tap targets across all breakpoints (TalkType canon) */
   const footerButtonClass =
@@ -115,6 +117,8 @@
     <button
       type="button"
       class="{footerButtonClass} zl-footer-pass is-unlocked"
+      class:is-loading={openingPassport}
+      aria-busy={openingPassport || undefined}
       on:click={showContributor}
       title="View ZipList Passport"
       aria-label="View ZipList Passport"
@@ -125,6 +129,8 @@
     <button
       type="button"
       class="{footerButtonClass} zl-footer-pass"
+      class:is-loading={openingPassport}
+      aria-busy={openingPassport || undefined}
       on:click={showContributor}
       title="ZipList Passport · 12 lists, private device sync, longer sharing"
       aria-label="Unlock ZipList Passport"
@@ -200,5 +206,10 @@
 
   .zl-footer-pass:active {
     transform: scale(0.96);
+  }
+
+  .zl-footer-pass.is-loading {
+    opacity: 0.78;
+    cursor: progress;
   }
 </style>

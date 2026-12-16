@@ -28,6 +28,8 @@ export const CONTRIBUTOR_BENEFITS = [
 export const CONTRIBUTOR_REASONS = {
   "max-lists": "That was the third list. Passport holds twelve.",
   "max-live-lists": "One live list at a time for free. Passport runs twelve.",
+  "live-lifespan":
+    "Free rooms stay open 7 days. Passport keeps them open a year.",
 };
 
 export const CONTRIBUTOR_COPY = {

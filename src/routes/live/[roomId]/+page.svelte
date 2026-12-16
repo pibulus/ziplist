@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import { get } from "svelte/store";
   import { page } from "$app/stores";
   import { goto } from "$app/navigation";
@@ -51,6 +51,10 @@
   let showPasteModal = false;
   let pasteModalProps = {};
   let pasteModalRef = null;
+  let ContributorModal = null;
+  let contributorModalPromise = null;
+  let openingContributorModal = false;
+  let contributorReason = "";
   const arrivalDuration = () =>
     typeof window !== "undefined" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -112,6 +116,70 @@
     showPasteModal = false;
   }
 
+  function loadContributorModal() {
+    if (ContributorModal) return Promise.resolve(ContributorModal);
+    if (!contributorModalPromise) {
+      contributorModalPromise =
+        import("$lib/components/mainPage/modals/ContributorModal.svelte")
+          .then((module) => {
+            ContributorModal = module.default;
+            return ContributorModal;
+          })
+          .catch((err) => {
+            contributorModalPromise = null;
+            throw err;
+          });
+    }
+    return contributorModalPromise;
+  }
+
+  async function handleOpenContributor(event) {
+    contributorReason = event?.detail?.reason || "";
+    if (
+      modalService.isModalOpen() &&
+      modalService.activeModal?.id !== "contributor_modal"
+    ) {
+      modalService.closeModal();
+      await new Promise((resolve) => setTimeout(resolve, 170));
+    }
+
+    if (openingContributorModal) return;
+
+    openingContributorModal = true;
+    try {
+      await loadContributorModal();
+    } catch (err) {
+      console.error("Error loading ContributorModal in live room:", err);
+      if (typeof window !== "undefined") {
+        if (navigator.onLine !== false) {
+          window.location.assign("/passport");
+        } else {
+          window.dispatchEvent(
+            new CustomEvent("ziplist:toast", {
+              detail: {
+                message: "Offline — reconnect to open Passport.",
+                type: "warning",
+              },
+            }),
+          );
+        }
+      }
+      return;
+    } finally {
+      openingContributorModal = false;
+    }
+
+    await tick();
+    window.dispatchEvent(new CustomEvent("ziplist-contributor-modal-opened"));
+    soundService.open();
+    modalService.openModal("contributor_modal");
+  }
+
+  function handleCloseContributor() {
+    soundService.close();
+    modalService.closeModal();
+  }
+
   async function joinRoom(pwd = null) {
     const owned = get(listsStore).lists.find((l) => l.liveRoomId === roomId);
     listId = owned?.id ?? `live_${roomId}`;
@@ -158,6 +226,7 @@
     avatar = getOrCreateAvatar();
     window.addEventListener("ziplist-open-share", handleOpenShare);
     window.addEventListener("ziplist-open-paste", handleOpenPaste);
+    window.addEventListener("ziplist-open-contributor", handleOpenContributor);
 
     try {
       await joinRoom(password);
@@ -181,6 +250,10 @@
     if (typeof window !== "undefined") {
       window.removeEventListener("ziplist-open-share", handleOpenShare);
       window.removeEventListener("ziplist-open-paste", handleOpenPaste);
+      window.removeEventListener(
+        "ziplist-open-contributor",
+        handleOpenContributor,
+      );
     }
     if (listId) {
       // Leaving a room you were visiting shouldn't leave a list behind.
@@ -257,7 +330,7 @@
       {/if}
       <button
         type="submit"
-        class="btn-primary passcode-submit"
+        class="passcode-submit btn-primary"
         disabled={!passcodeAttempt.trim() || passcodeSubmitting}
       >
         {passcodeSubmitting ? "Joining..." : "Join list"}
@@ -353,6 +426,15 @@
     closeModal={handleClosePaste}
     on:close={handleClosePaste}
     {...pasteModalProps}
+  />
+{/if}
+
+{#if ContributorModal}
+  <svelte:component
+    this={ContributorModal}
+    reason={contributorReason}
+    closeModal={handleCloseContributor}
+    on:close={handleCloseContributor}
   />
 {/if}
 

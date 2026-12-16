@@ -210,15 +210,9 @@ export const avatarLibraryVersion = writable(0);
 export function ensureAvatarLibrary() {
   if (dicebearLib) return Promise.resolve(dicebearLib);
   if (!dicebearLoadPromise) {
-    dicebearLoadPromise = Promise.all([
-      import("@dicebear/core"),
-      import("@dicebear/collection"),
-    ])
-      .then(([core, collection]) => {
-        dicebearLib = {
-          createAvatar: core.createAvatar,
-          thumbs: collection.thumbs,
-        };
+    dicebearLoadPromise = import("./thumbsCollection.js")
+      .then(({ createThumbsAvatar }) => {
+        dicebearLib = { createThumbsAvatar };
         avatarLibraryVersion.update((n) => n + 1);
         return dicebearLib;
       })
@@ -261,7 +255,7 @@ export function getAvatarImage(name) {
   let uri = EMPTY_AVATAR_URI;
   try {
     uri = dicebearLib
-      .createAvatar(dicebearLib.thumbs, {
+      .createThumbsAvatar({
         seed,
         radius: 50,
         scale: 92,

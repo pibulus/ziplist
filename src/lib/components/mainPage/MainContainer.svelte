@@ -41,9 +41,10 @@
   let SettingsModal;
   let loadingSettingsModal = false;
 
-  // Lazy load contributor modal - only import when needed
+  // Lazy load contributor modal - shared promise avoids dropping clicks during preload
   let ContributorModal;
-  let loadingContributorModal = false;
+  let contributorModalPromise = null;
+  let openingContributorModal = false;
 
   // Lazy load Share / Live Room modal
   let ShareLiveModal;
@@ -115,6 +116,22 @@
 
   let contributorReason = "";
 
+  function loadContributorModal() {
+    if (ContributorModal) return Promise.resolve(ContributorModal);
+    if (!contributorModalPromise) {
+      contributorModalPromise = import("./modals/ContributorModal.svelte")
+        .then((module) => {
+          ContributorModal = module.default;
+          return ContributorModal;
+        })
+        .catch((err) => {
+          contributorModalPromise = null;
+          throw err;
+        });
+    }
+    return contributorModalPromise;
+  }
+
   async function openContributorModal(event) {
     contributorReason = event?.detail?.reason || "";
     if (
@@ -122,26 +139,33 @@
       modalService.activeModal?.id !== "contributor_modal"
     ) {
       modalService.closeModal();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 170));
     }
 
-    if (loadingContributorModal) {
+    if (openingContributorModal) {
       return;
     }
 
-    if (!ContributorModal) {
-      loadingContributorModal = true;
-
-      try {
-        const module = await import("./modals/ContributorModal.svelte");
-        ContributorModal = module.default;
-      } catch (err) {
-        console.error("Error loading ContributorModal:", err);
-        loadingContributorModal = false;
-        return;
-      } finally {
-        loadingContributorModal = false;
+    openingContributorModal = true;
+    try {
+      await loadContributorModal();
+    } catch (err) {
+      console.error("Error loading ContributorModal:", err);
+      if (browser && navigator.onLine !== false) {
+        window.location.assign("/passport");
+      } else if (browser) {
+        window.dispatchEvent(
+          new CustomEvent("ziplist:toast", {
+            detail: {
+              message: "Offline — reconnect to open Passport.",
+              type: "warning",
+            },
+          }),
+        );
       }
+      return;
+    } finally {
+      openingContributorModal = false;
     }
 
     await tick();
@@ -412,7 +436,9 @@
       };
     }
 
-    // Pre-load the SettingsModal component after a short delay
+    // Pre-load lightweight Settings & Passport modals after initial paint so
+    // tapping Options or Passport opens on the very next frame (DiceBear stays
+    // lazy inside MembershipCard and never blocks modal open).
     settingsModalPreloadTimeout = window.setTimeout(async () => {
       if (!SettingsModal && !loadingSettingsModal) {
         try {
@@ -425,6 +451,9 @@
           loadingSettingsModal = false;
         }
       }
+      void loadContributorModal().catch((err) => {
+        console.warn("Error pre-loading ContributorModal:", err);
+      });
       settingsModalPreloadTimeout = null;
     }, 1000);
 
@@ -576,6 +605,7 @@
 
   <svelte:fragment slot="footer-buttons">
     <FooterComponent
+      openingPassport={openingContributorModal}
       on:showAbout={showAboutModal}
       on:showSettings={openSettingsModal}
       on:showContributor={openContributorModal}

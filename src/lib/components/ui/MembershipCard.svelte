@@ -9,6 +9,7 @@
    * confetti, custom avatar storage).
    */
   import { onMount } from "svelte";
+  import { browser } from "$app/environment";
   import {
     cardSeedFor,
     generateMemberIdentity,
@@ -20,13 +21,6 @@
     selectNamedSkin,
     selectSkin,
   } from "$lib/softstack-passport/index.js";
-  import {
-    buildPassportAvatar,
-    clearCustomPassportAvatar,
-    compressAvatarImageFile,
-    readCustomPassportAvatar,
-    saveCustomPassportAvatar,
-  } from "$lib/softstack-passport/avatar.js";
   import "$lib/softstack-passport/card.css";
   import {
     buildDeviceSyncUrl,
@@ -48,6 +42,42 @@
   export let stamps = [];
 
   const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
+  const MAX_CUSTOM_AVATAR_LEN = 120_000;
+  const CUSTOM_AVATAR_RE =
+    /^data:image\/(webp|jpeg|png|gif);base64,[a-z0-9+/=\s]+$/i;
+
+  let avatarModule = null;
+  let avatarModulePromise = null;
+
+  function loadAvatarModule() {
+    if (avatarModule) return Promise.resolve(avatarModule);
+    if (!avatarModulePromise) {
+      avatarModulePromise = import("$lib/softstack-passport/avatar.js")
+        .then((mod) => {
+          avatarModule = mod;
+          return mod;
+        })
+        .catch((error) => {
+          avatarModulePromise = null;
+          throw error;
+        });
+    }
+    return avatarModulePromise;
+  }
+
+  function peekStoredCustomAvatar() {
+    if (!browser) return "";
+    try {
+      const raw = window.localStorage.getItem(AVATAR_KEY) || "";
+      const clean = raw.trim();
+      return CUSTOM_AVATAR_RE.test(clean) &&
+        clean.length <= MAX_CUSTOM_AVATAR_LEN
+        ? clean
+        : "";
+    } catch {
+      return "";
+    }
+  }
 
   let hostEl;
   let controller = null;
@@ -82,7 +112,13 @@
 
   function resolveAvatar(seed, style) {
     if (!isPreview && customAvatarUri) return customAvatarUri;
-    return buildPassportAvatar(seed || "ziplist", style);
+    const targetSeed = seed || "ziplist";
+    if (avatarModule) {
+      return avatarModule.buildPassportAvatar(targetSeed, style);
+    }
+    return loadAvatarModule()
+      .then((mod) => mod.buildPassportAvatar(targetSeed, style))
+      .catch(() => "");
   }
 
   // SSR first-paint markup (render-once; controller patches in place post-mount).
@@ -103,7 +139,7 @@
     appName: "ZipList",
     appSlug: "ziplist",
     isPreview,
-    avatarUri: buildPassportAvatar(initSeed || "ziplist", initSkin.avatarStyle),
+    avatarUri: "",
     customAvatar: false,
     qrImageUrl: "",
     termLabel,
@@ -196,8 +232,9 @@
 
   async function handleAvatarFile(file) {
     try {
-      const dataUri = await compressAvatarImageFile(file, 128);
-      customAvatarUri = saveCustomPassportAvatar(
+      const mod = await loadAvatarModule();
+      const dataUri = await mod.compressAvatarImageFile(file, 128);
+      customAvatarUri = mod.saveCustomPassportAvatar(
         dataUri,
         undefined,
         AVATAR_KEY,
@@ -210,8 +247,17 @@
     }
   }
 
-  function handleAvatarReset() {
-    clearCustomPassportAvatar(undefined, AVATAR_KEY);
+  async function handleAvatarReset() {
+    try {
+      const mod = await loadAvatarModule();
+      mod.clearCustomPassportAvatar(undefined, AVATAR_KEY);
+    } catch {
+      try {
+        window.localStorage.removeItem(AVATAR_KEY);
+      } catch {
+        // Storage unavailable
+      }
+    }
     customAvatarUri = "";
     window.dispatchEvent(new CustomEvent("ziplist-passport-avatar-changed"));
     soundService?.play?.("bloom") || soundService?.select?.();
@@ -220,7 +266,7 @@
 
   onMount(() => {
     refreshStoredCode();
-    customAvatarUri = readCustomPassportAvatar(undefined, AVATAR_KEY);
+    customAvatarUri = peekStoredCustomAvatar();
     window.addEventListener("ziplist-passport-changed", refreshStoredCode);
 
     controller = mountPassportCard(

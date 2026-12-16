@@ -13,10 +13,15 @@ const ASSETS = [...build, ...files];
 // /version.json is the deploy stamp — the ONE file that must never be served
 // from cache. Precaching it would make the app read its own build's stamp
 // forever, which defeats the only mechanism that can detect a stale client.
+// iOS startup splash screens (~11MB across 9 resolutions) and store screenshots
+// also stay out of install precache so they never choke first-visit bandwidth;
+// any device that requests its matching splash image still caches it on demand.
 const PRECACHE_ASSETS = ASSETS.filter(
   (path) =>
     !path.endsWith(".wasm") &&
     !path.includes("/ort-") &&
+    !path.startsWith("/splash/") &&
+    !path.startsWith("/screenshots/") &&
     !LAZY_CHUNKS.some((pattern) => pattern.test(path)) &&
     path !== VERSION_STAMP,
 );

@@ -13,7 +13,7 @@
   import SyncPresence from "$lib/components/ui/SyncPresence.svelte";
   import Confetti from "$lib/components/ui/Confetti.svelte";
   import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
-  import { readCustomPassportAvatar } from "$lib/softstack-passport/avatar.js";
+  import { CONTRIBUTOR_COPY } from "$lib/config/pricing.js";
   import {
     getVaultHash,
     readStoredSupporterCode,
@@ -58,6 +58,7 @@
   let emailInputEl;
 
   let confirmingDisconnect = false;
+  let isStartingCheckout = false;
   let isHydratingPassport = false;
   let hydrationStatus = "idle";
   let passportExpiry = null;
@@ -236,6 +237,8 @@
     emailError = "";
     try {
       const contributorToken = getContributorTokenSnapshot();
+      const { readCustomPassportAvatar } =
+        await import("$lib/softstack-passport/avatar.js");
       const customAvatar = readCustomPassportAvatar(undefined, AVATAR_KEY);
       const avatarDataUri = customAvatar
         ? await toEmailAvatarDataUri(customAvatar)
@@ -271,6 +274,38 @@
         "Email delivery paused right now. Try once more in a moment.";
     } finally {
       isSendingEmail = false;
+    }
+  }
+
+  async function handleStartCheckout() {
+    if (!browser || isStartingCheckout || $isContributor) return;
+    isStartingCheckout = true;
+    errorMessage = "";
+    try {
+      const response = await fetch("/api/contributor/checkout", {
+        method: "POST",
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.checkoutUrl) {
+        errorMessage = payload.error || CONTRIBUTOR_COPY.checkoutError;
+        return;
+      }
+      if (payload.checkoutId && payload.claimToken) {
+        try {
+          sessionStorage.setItem(
+            `ziplist_checkout_claim_${payload.checkoutId}`,
+            payload.claimToken,
+          );
+        } catch {
+          // Storage unavailable
+        }
+      }
+      window.location.assign(payload.checkoutUrl);
+    } catch (error) {
+      console.error("Failed to start contributor checkout:", error);
+      errorMessage = "Checkout needs one more try in a moment.";
+    } finally {
+      isStartingCheckout = false;
     }
   }
 
@@ -734,10 +769,28 @@
           </button>
         </form>
 
-        <div class="mt-4 border-t border-[#1e1714]/10 pt-3 text-center">
-          <p class="text-xs font-bold leading-relaxed text-[#525252]">
-            Open <strong>Passport</strong> in the footer on the other device to read
-            the 4-word passkey or flip the card and scan its pairing QR.
+        <div
+          class="mt-4 space-y-2 border-t border-[#1e1714]/10 pt-3.5 text-center"
+        >
+          <button
+            type="button"
+            class="min-h-12 w-full rounded-xl border-2 border-[#1e1714] bg-[#ffbe0b] px-4 py-3 text-sm font-black text-[#1e1714] shadow-[3px_3px_0px_#1e1714] transition-all hover:-translate-y-0.5 hover:bg-[#ffd04a] hover:shadow-[4px_4px_0px_#1e1714] active:translate-y-0.5 active:bg-[#f2ac00] active:shadow-[1px_1px_0px_#1e1714] disabled:opacity-60"
+            disabled={isStartingCheckout}
+            on:click={handleStartCheckout}
+          >
+            <span aria-hidden="true">✦</span>
+            <span>
+              {isStartingCheckout
+                ? "Starting checkout..."
+                : CONTRIBUTOR_COPY.ctaButton}
+            </span>
+          </button>
+          <p class="text-xs font-bold text-[#525252]">
+            {CONTRIBUTOR_COPY.priceLine}
+          </p>
+          <p class="pt-1 text-xs font-bold leading-relaxed text-[#525252]">
+            Already unlocked? Open <strong>Passport</strong> in the footer on the
+            other device for the 4-word passkey or pairing QR.
           </p>
         </div>
       </div>
