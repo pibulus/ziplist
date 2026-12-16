@@ -50,13 +50,19 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(
+      .then((keys) => {
+        // An open tab still references its previous build's lazy chunks until
+        // reload; keep the immediately preceding ziplist-* cache so lazy imports
+        // (Passport modal, DiceBear, Share modal) never 404 mid-session.
+        const previous = keys
+          .filter((key) => key.startsWith("ziplist-") && key !== CACHE_NAME)
+          .at(-1);
+        return Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key !== CACHE_NAME && key !== previous)
             .map((key) => caches.delete(key)),
-        ),
-      )
+        );
+      })
       .then(() => self.clients.claim()),
   );
 });

@@ -134,20 +134,19 @@
 
   async function openContributorModal(event) {
     contributorReason = event?.detail?.reason || "";
-    if (
-      modalService.isModalOpen() &&
-      modalService.activeModal?.id !== "contributor_modal"
-    ) {
-      modalService.closeModal();
-      await new Promise((resolve) => setTimeout(resolve, 170));
-    }
-
     if (openingContributorModal) {
       return;
     }
 
     openingContributorModal = true;
     try {
+      if (
+        modalService.isModalOpen() &&
+        modalService.activeModal?.id !== "contributor_modal"
+      ) {
+        modalService.closeModal();
+        await new Promise((resolve) => setTimeout(resolve, 170));
+      }
       await loadContributorModal();
     } catch (err) {
       console.error("Error loading ContributorModal:", err);
@@ -169,6 +168,9 @@
     }
 
     await tick();
+    if (browser && !document.getElementById("contributor_modal")) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
 
     window.dispatchEvent(new CustomEvent("ziplist-contributor-modal-opened"));
     soundService.open();

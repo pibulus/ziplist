@@ -15,17 +15,18 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 const read = (rel) =>
   readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 
-// 1. No static `softstack-passport/avatar.js` imports in Passport UI surfaces
+// 1. No static `softstack-passport/avatar.js` imports or re-exports in Passport UI surfaces or barrel
 const staticAvatarImportRe =
-  /^\s*import\s+[\s\S]*?from\s+["'][^"']*softstack-passport\/avatar\.js["']/m;
+  /^\s*(?:import|export)\s+[\s\S]*?from\s+["'][^"']*avatar\.js["']/m;
 for (const file of [
+  "src/lib/softstack-passport/index.js",
   "src/lib/components/ui/MembershipCard.svelte",
   "src/lib/components/mainPage/modals/ContributorModal.svelte",
   "src/routes/passport/+page.svelte",
 ]) {
   assert.ok(
     !staticAvatarImportRe.test(read(file)),
-    `${file} must lazy-import softstack-passport/avatar.js so DiceBear never blocks Passport open`,
+    `${file} must not statically import/re-export avatar.js so DiceBear never blocks Passport open`,
   );
 }
 
@@ -50,6 +51,10 @@ assert.ok(
   swSrc.includes("dicebear-avatars"),
   "service-worker.js must keep dicebear-avatars out of install precache",
 );
+assert.ok(
+  swSrc.includes("ziplist-") && swSrc.includes("previous"),
+  "service-worker.js activate must retain one previous cache for open tabs' lazy chunks",
+);
 
 // 4. Live room route listens for ziplist-open-contributor
 const livePageSrc = read("src/routes/live/[roomId]/+page.svelte");
@@ -59,6 +64,7 @@ assert.ok(
 );
 
 // 5. If client build exists, enforce dicebear-avatars size budget (< 600KB raw)
+//    and confirm compiled service-worker.js preserves the splash/screenshots filter
 const chunksDir = new URL(
   "../.svelte-kit/output/client/_app/immutable/chunks/",
   import.meta.url,
@@ -75,6 +81,19 @@ if (existsSync(chunksDir)) {
       `${name} is ${(size / 1024).toFixed(0)}KB (limit 600KB — check @dicebear/collection tree-shaking)`,
     );
     checkedChunk = `${name} (${(size / 1024).toFixed(0)}KB)`;
+  }
+  const compiledSwUrl = new URL(
+    "../.svelte-kit/output/client/service-worker.js",
+    import.meta.url,
+  );
+  if (existsSync(compiledSwUrl)) {
+    const compiledSw = readFileSync(compiledSwUrl, "utf8");
+    assert.ok(
+      compiledSw.includes("/splash/") &&
+        compiledSw.includes("/screenshots/") &&
+        compiledSw.includes("startsWith"),
+      "Compiled service-worker.js lost its /splash/ + /screenshots/ precache filter",
+    );
   }
 }
 

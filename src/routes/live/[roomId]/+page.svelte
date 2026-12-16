@@ -135,34 +135,35 @@
 
   async function handleOpenContributor(event) {
     contributorReason = event?.detail?.reason || "";
-    if (
-      modalService.isModalOpen() &&
-      modalService.activeModal?.id !== "contributor_modal"
-    ) {
-      modalService.closeModal();
-      await new Promise((resolve) => setTimeout(resolve, 170));
-    }
-
     if (openingContributorModal) return;
 
     openingContributorModal = true;
     try {
+      if (
+        modalService.isModalOpen() &&
+        modalService.activeModal?.id !== "contributor_modal"
+      ) {
+        modalService.closeModal();
+        await new Promise((resolve) => setTimeout(resolve, 170));
+        showShareModal = false;
+        showPasteModal = false;
+      }
       await loadContributorModal();
     } catch (err) {
       console.error("Error loading ContributorModal in live room:", err);
       if (typeof window !== "undefined") {
-        if (navigator.onLine !== false) {
-          window.location.assign("/passport");
-        } else {
-          window.dispatchEvent(
-            new CustomEvent("ziplist:toast", {
-              detail: {
-                message: "Offline — reconnect to open Passport.",
-                type: "warning",
-              },
-            }),
-          );
-        }
+        // Never navigate away from a live room (would discard guest state under lie-fi).
+        window.dispatchEvent(
+          new CustomEvent("ziplist:toast", {
+            detail: {
+              message:
+                navigator.onLine === false
+                  ? "Offline — reconnect to open Passport."
+                  : "Passport needs a moment — tap again shortly.",
+              type: "warning",
+            },
+          }),
+        );
       }
       return;
     } finally {
@@ -170,6 +171,12 @@
     }
 
     await tick();
+    if (
+      typeof document !== "undefined" &&
+      !document.getElementById("contributor_modal")
+    ) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
     window.dispatchEvent(new CustomEvent("ziplist-contributor-modal-opened"));
     soundService.open();
     modalService.openModal("contributor_modal");

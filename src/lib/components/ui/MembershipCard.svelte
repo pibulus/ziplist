@@ -70,8 +70,7 @@
     try {
       const raw = window.localStorage.getItem(AVATAR_KEY) || "";
       const clean = raw.trim();
-      return CUSTOM_AVATAR_RE.test(clean) &&
-        clean.length <= MAX_CUSTOM_AVATAR_LEN
+      return CUSTOM_AVATAR_RE.test(clean) && raw.length <= MAX_CUSTOM_AVATAR_LEN
         ? clean
         : "";
     } catch {
@@ -193,7 +192,7 @@
     appName: "ZipList",
     appSlug: "ziplist",
     isPreview,
-    avatarUri: !isPreview && customAvatarUri ? customAvatarUri : "",
+    avatarUri: !isPreview && customAvatarUri ? customAvatarUri : undefined,
     customAvatar: Boolean(!isPreview && customAvatarUri),
     qrImageUrl: isPreview ? "" : passportQrImageUrl,
     termLabel,
