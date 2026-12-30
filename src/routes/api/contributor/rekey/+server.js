@@ -74,10 +74,16 @@ export async function POST(event) {
       targetPhrase: parsed.phrase,
     });
 
+    const existingStamps = Array.isArray(claims.visaStamps)
+      ? claims.visaStamps
+      : Array.isArray(claims.stamps)
+        ? claims.stamps
+        : [];
     const visaStamps = await movePassportStamp({
       fromCodeHash: result.oldCodeHash,
       toCodeHash: result.newCodeHash,
       app: "ziplist",
+      fallbackStamps: existingStamps,
     });
 
     return json(

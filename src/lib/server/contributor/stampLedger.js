@@ -100,11 +100,12 @@ async function callLedger({
 export async function grantPassportStamp({
   codeHash,
   app = "ziplist",
+  fallbackStamps = [],
   secret,
   baseUrl,
   fetchImpl = fetch,
 } = {}) {
-  const fallback = normalizeStamps([app], app);
+  const fallback = normalizeStamps([...fallbackStamps, app], app);
   if (!codeHash) return fallback;
   let signingSecret = secret;
   if (!signingSecret) {
@@ -132,11 +133,12 @@ export async function movePassportStamp({
   fromCodeHash,
   toCodeHash,
   app = "ziplist",
+  fallbackStamps = [],
   secret,
   baseUrl,
   fetchImpl = fetch,
 } = {}) {
-  const fallback = normalizeStamps([app], app);
+  const fallback = normalizeStamps([...fallbackStamps, app], app);
   if (!toCodeHash) return fallback;
   let signingSecret = secret;
   if (!signingSecret) {
