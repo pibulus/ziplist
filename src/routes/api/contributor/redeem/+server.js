@@ -112,6 +112,22 @@ export async function POST(event) {
             { status: 401, headers: NO_STORE_HEADERS },
           );
         }
+        if (
+          upgraded?.forbidden &&
+          isUpgradeRequest &&
+          (upgraded.needsPasskey || !rawCode)
+        ) {
+          return json(
+            {
+              valid: false,
+              code: upgraded.needsPasskey ? "NEEDS_PASSKEY" : "TOKEN_INVALID",
+              error: upgraded.needsPasskey
+                ? "Enter the unified 4-word passkey to link this device."
+                : "This Passport session could not be verified. Enter a 4-word passkey to link.",
+            },
+            { status: 401, headers: NO_STORE_HEADERS },
+          );
+        }
         if (upgraded && !upgraded.forbidden) {
           const visaStamps = await grantPassportStamp({
             codeHash: upgraded.code ? hashContributorCode(upgraded.code) : "",

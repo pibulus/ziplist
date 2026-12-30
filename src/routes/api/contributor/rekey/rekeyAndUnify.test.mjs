@@ -319,4 +319,67 @@ function makeEvent(urlPath, method, body, headers = {}) {
   assert.deepEqual(offlineStamps, ["ziplist"]);
 }
 
+// 6. Rex P0 regression: upgradeAuthenticatedTokenLicense MUST NOT clone a customPhrase license
+{
+  const minted = await createLicenseForCheckout({
+    id: "rex_clone_guard_checkout_01",
+    codeHash: hashContributorCode(generateLicenseCode("rex_clone_guard_checkout_01")),
+    provider: "square",
+  });
+  const oldPhrase = minted.phrase;
+  const oldToken = issueTokenForLicense(minted.license);
+  const thirdPhrase = "amber-otter-drifts-gently";
+
+  const rekeyed = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: thirdPhrase },
+      { "x-ziplist-contributor-token": oldToken },
+    ),
+  );
+  assert.equal(rekeyed.status, 200);
+  const rekeyedPayload = await rekeyed.json();
+
+  // Calling upgrade:true with the active JWT for a customPhrase license MUST 401 NEEDS_PASSKEY
+  // and MUST NOT mint a brand-new clone license.
+  const upgradeRes = await redeemPost(
+    makeEvent(
+      "/api/contributor/redeem",
+      "POST",
+      { code: "", upgrade: true },
+      { "x-ziplist-contributor-token": rekeyedPayload.token },
+    ),
+  );
+  assert.equal(upgradeRes.status, 401);
+  const upgradePayload = await upgradeRes.json();
+  assert.equal(upgradePayload.code, "NEEDS_PASSKEY");
+  assert.equal(upgradePayload.valid, false);
+  assert.equal(upgradePayload.phrase, undefined);
+
+  // 7. Rex P1 regression: retired ZipList passkey cannot be re-bound on voucher OR rekey (409)
+  const voucherReuse = await redeemPost(
+    makeEvent("/api/contributor/redeem", "POST", {
+      code: "ZIPPER",
+      targetPhrase: oldPhrase,
+    }),
+  );
+  assert.equal(voucherReuse.status, 409);
+
+  const otherMinted = await createLicenseForCheckout({
+    id: "rex_retired_rekey_attempt_02",
+    codeHash: hashContributorCode(generateLicenseCode("rex_retired_rekey_attempt_02")),
+    provider: "square",
+  });
+  const rekeyReuse = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: oldPhrase },
+      { "x-ziplist-contributor-token": issueTokenForLicense(otherMinted.license) },
+    ),
+  );
+  assert.equal(rekeyReuse.status, 409);
+}
+
 console.log("✓ ZipList unify, targetPhrase checkout/voucher & stamp ledger tests passed");

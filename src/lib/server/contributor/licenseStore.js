@@ -16,6 +16,7 @@ import {
   normalizePasskeyPhrase,
   openCheckoutPhrase,
   sealCheckoutPhrase,
+  timingSafeHexEqual,
 } from "./licenseCrypto.js";
 
 const STORE_KEY = "contributor-licenses";
@@ -199,6 +200,17 @@ export async function findLicenseWithHashesById(id) {
   return matched ? { ...matched } : null;
 }
 
+/**
+ * Returns true if a 4-word passkey was retired via rekey so it cannot be
+ * re-bound on checkout, voucher redemption, or another rekey.
+ */
+export async function isRetiredPasskey(phrase) {
+  const parsed = parseFourWordPasskey(phrase);
+  if (!parsed) return false;
+  const ref = await storage.get(passkeyKey(hashPasskeyPhrase(parsed.phrase)));
+  return Boolean(ref?.retired);
+}
+
 export async function findLicenseByCode(
   code,
   { secret = getContributorSecret() } = {},
@@ -239,6 +251,14 @@ export async function createLicenseForCheckout(checkout) {
     ? openCheckoutPhrase(checkout.targetPhraseSealed)
     : parseFourWordPasskey(checkout.targetPhrase || "")?.phrase || "";
 
+  if (targetPhrase && (await isRetiredPasskey(targetPhrase))) {
+    const error = new Error(
+      "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+    );
+    error.code = "PASSPORT_CONFLICT";
+    throw error;
+  }
+
   let indexTarget = null;
   const result = await mutateWithCas(storage, STORE_KEY, async (raw) => {
     const store = normalizeLicenseStore(raw);
@@ -260,14 +280,26 @@ export async function createLicenseForCheckout(checkout) {
       // Renew an expired license if a fresh checkout targeted its passkey.
       if (!isSameCheckout && isLicenseExpired(existing)) {
         const now = new Date().toISOString();
-        const phrase =
-          targetPhrase ||
-          (existing.customPhrase
-            ? ""
-            : generatePasskeyPhrase(existing.checkoutId || checkout.id));
-        const code = phrase
-          ? generateLicenseCode(phrase)
-          : generateLicenseCode(checkout.id);
+        let phrase = "";
+        let code = "";
+        if (existing.customPhrase) {
+          if (
+            targetPhrase &&
+            existing.phraseHash &&
+            timingSafeHexEqual(
+              hashPasskeyPhrase(targetPhrase),
+              existing.phraseHash,
+            )
+          ) {
+            phrase = targetPhrase;
+            code = generateLicenseCode(targetPhrase);
+          }
+        } else {
+          phrase =
+            targetPhrase ||
+            generatePasskeyPhrase(existing.checkoutId || checkout.id);
+          code = phrase ? generateLicenseCode(phrase) : "";
+        }
         const phraseHash = phrase
           ? hashPasskeyPhrase(phrase)
           : existing.phraseHash;
@@ -641,20 +673,25 @@ export async function upgradeAuthenticatedTokenLicense({
       if (isLicenseExpired(byId)) {
         return { expired: true, license: publicLicense(byId) };
       }
+      // Unified/adopted Passports never hold plaintext phrases server-side;
+      // never fall through to `canFallback` (which would mint a clone license).
+      if (byId.customPhrase) {
+        return { forbidden: true, needsPasskey: true };
+      }
       if (byId.checkoutId) {
         const migrated = await migrateLicenseRecordToCurrent(byId);
-        if (migrated) {
-          if (migrated.expired) return migrated;
-          return {
-            ...migrated,
-            migrated: Boolean(
-              isLegacySecret ||
-              !cleanCode ||
-              !sameDisplayCode(cleanCode, migrated.code),
-            ),
-          };
-        }
+        if (!migrated) return { forbidden: true };
+        if (migrated.expired) return migrated;
+        return {
+          ...migrated,
+          migrated: Boolean(
+            isLegacySecret ||
+            !cleanCode ||
+            !sameDisplayCode(cleanCode, migrated.code),
+          ),
+        };
       }
+      return { forbidden: true };
     }
   }
 
@@ -713,6 +750,14 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
       "Enter a valid 4-word passkey from an existing Passport.",
     );
     error.code = "INVALID_TARGET_PHRASE";
+    throw error;
+  }
+
+  if (await isRetiredPasskey(parsed.phrase)) {
+    const error = new Error(
+      "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+    );
+    error.code = "PASSPORT_CONFLICT";
     throw error;
   }
 
@@ -872,6 +917,13 @@ export async function createVoucherLicense({ targetPhrase = "" } = {}) {
         "Enter a valid 4-word passkey from an existing Passport.",
       );
       error.code = "INVALID_TARGET_PHRASE";
+      throw error;
+    }
+    if (await isRetiredPasskey(parsedPhrase)) {
+      const error = new Error(
+        "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+      );
+      error.code = "PASSPORT_CONFLICT";
       throw error;
     }
     const existing = await findLicenseByCode(parsedPhrase);

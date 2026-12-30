@@ -198,6 +198,7 @@
     termLabel,
     statusLabel,
     stamps,
+    disableStampBook: true,
   });
 
   function refreshStoredCode() {
@@ -283,6 +284,7 @@
         termLabel,
         statusLabel,
         stamps,
+        disableStampBook: true,
       },
       {
         resolveAvatar,

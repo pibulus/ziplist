@@ -117,6 +117,13 @@
   $: parsedPhrase = parseFourWordPasskey(passportCode)?.phrase || "";
   $: hasPasskey = Boolean(parsedPhrase);
   $: parsedUnifyPhrase = parseFourWordPasskey(unifyInput)?.phrase || "";
+  $: unifySamePassport = Boolean(
+    parsedUnifyPhrase && parsedUnifyPhrase === parsedPhrase,
+  );
+  $: unifyIdentity =
+    parsedUnifyPhrase && !unifySamePassport
+      ? generateMemberIdentity("", "", { phrase: parsedUnifyPhrase })
+      : null;
   $: parsedStampPhrase = parseFourWordPasskey(stampPhraseInput)?.phrase || "";
   $: stampIdentity = parsedStampPhrase
     ? generateMemberIdentity("", "", { phrase: parsedStampPhrase })
@@ -354,17 +361,31 @@
   async function toggleStampExisting() {
     errorMessage = "";
     showStampExisting = !showStampExisting;
-    if (showStampExisting) {
-      await tick();
-      stampPhraseInputEl?.focus();
-      modalService.scrollFocusedInputIntoView(stampPhraseInputEl);
+    if (!showStampExisting) {
+      stampPhraseInput = "";
+      return;
+    }
+    await tick();
+    stampPhraseInputEl?.focus();
+    modalService.scrollFocusedInputIntoView(stampPhraseInputEl);
+  }
+
+  function toggleRedeemTarget() {
+    errorMessage = "";
+    showRedeemTarget = !showRedeemTarget;
+    if (!showRedeemTarget) {
+      redeemTargetInput = "";
     }
   }
 
   async function handleUnifyPassport() {
     if (!browser || unifyBusy) return;
     if (!parsedUnifyPhrase) {
-      unifyError = "Enter all 4 words from your other Passport.";
+      unifyError = "Enter all 4 words from the other Passport.";
+      return;
+    }
+    if (unifySamePassport) {
+      unifyError = "ZipList is already on this Passport.";
       return;
     }
 
@@ -594,7 +615,7 @@
 
     if (showStampExisting && stampPhraseInput.trim() && !parsedStampPhrase) {
       errorMessage =
-        "Finish entering all 4 words from your existing Passport, or clear the field to mint a new one.";
+        "Finish all 4 words from the existing Passport, or clear to mint a fresh one.";
       return;
     }
 
@@ -618,7 +639,11 @@
         return;
       }
 
-      setCheckoutClaim(payload.checkoutId, payload.claimToken);
+      if (!setCheckoutClaim(payload.checkoutId, payload.claimToken)) {
+        errorMessage =
+          "Browser storage is blocked (private mode?). Checkout needs storage to deliver the Passport key.";
+        return;
+      }
       window.location.assign(payload.checkoutUrl);
     } catch (error) {
       console.error("Failed to start contributor checkout:", error);
@@ -633,7 +658,7 @@
 
     if (showRedeemTarget && redeemTargetInput.trim() && !parsedRedeemTarget) {
       errorMessage =
-        "Enter all 4 words from your existing Passport, or clear that box.";
+        "Finish all 4 words from the existing Passport, or clear the field.";
       return;
     }
 
@@ -823,23 +848,35 @@
             <div class="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                class="min-h-11 w-full rounded-xl border-[1.5px] px-3 py-2 text-xs font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] sm:text-sm {showWordsForm
+                class="flex min-h-[3.1rem] w-full flex-col items-center justify-center rounded-xl border-[1.5px] px-2.5 py-2 text-center text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] {showWordsForm
                   ? 'border-[#1e1714]/50 bg-[#efe5d2]'
                   : 'border-[#1e1714]/25 bg-[#f6efe2]'}"
                 aria-expanded={showWordsForm}
                 on:click={toggleWordsForm}
               >
-                Switch passkey
+                <span class="text-xs font-black leading-tight sm:text-sm"
+                  >Switch key</span
+                >
+                <span
+                  class="mt-0.5 text-[10.5px] font-bold leading-tight text-[#5c514a]"
+                  >Load another card</span
+                >
               </button>
               <button
                 type="button"
-                class="min-h-11 w-full rounded-xl border-[1.5px] px-3 py-2 text-xs font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] sm:text-sm {showUnifyForm
+                class="flex min-h-[3.1rem] w-full flex-col items-center justify-center rounded-xl border-[1.5px] px-2.5 py-2 text-center text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] {showUnifyForm
                   ? 'border-[#1e1714]/50 bg-[#efe5d2]'
                   : 'border-[#1e1714]/25 bg-[#f6efe2]'}"
                 aria-expanded={showUnifyForm}
                 on:click={toggleUnifyForm}
               >
-                Unify Passport
+                <span class="text-xs font-black leading-tight sm:text-sm"
+                  >Unify apps</span
+                >
+                <span
+                  class="mt-0.5 text-[10.5px] font-bold leading-tight text-[#5c514a]"
+                  >Merge into one key</span
+                >
               </button>
             </div>
 
@@ -858,34 +895,47 @@
                   Enter the 4 words from TalkType or another SoftStack Passport.
                   Local lists stay safe and re-sync under one shared card.
                 </p>
-                <div class="flex gap-1.5">
-                  <input
-                    id="passport-unify-input"
-                    bind:this={unifyInputEl}
-                    value={unifyInput}
-                    on:input={handleUnifyInput}
-                    type="text"
-                    autocapitalize="off"
-                    autocorrect="off"
-                    spellcheck="false"
-                    placeholder="e.g. umbra-scanner-amplify-cosmos"
-                    maxlength={MAX_PASSPORT_CODE_LENGTH}
-                    class="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:border-[#1e1714] focus:outline-none focus:ring-0 sm:text-sm"
-                  />
-                  <button
-                    type="submit"
-                    disabled={unifyBusy || !parsedUnifyPhrase}
-                    class="min-h-11 rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-3.5 py-2 text-xs font-black text-[#1e1714] shadow-[2px_2px_0px_#1e1714] transition hover:bg-[#ff459b] active:bg-[#e62e84] disabled:opacity-50"
-                  >
-                    {unifyBusy ? "Moving..." : "Unify"}
-                  </button>
-                </div>
-                {#if parsedUnifyPhrase}
+                <input
+                  id="passport-unify-input"
+                  bind:this={unifyInputEl}
+                  value={unifyInput}
+                  on:input={handleUnifyInput}
+                  type="text"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  enterkeyhint="go"
+                  placeholder="e.g. umbra-scanner-amplify-cosmos"
+                  maxlength={MAX_PASSPORT_CODE_LENGTH}
+                  class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:border-[#1e1714] focus:outline-none focus:ring-0 sm:text-sm"
+                />
+                {#if unifySamePassport}
+                  <p class="text-xs font-bold text-[#5c514a]" aria-live="polite">
+                    Already on this Passport.
+                  </p>
+                {:else if unifyIdentity}
                   <PassportIdentityChip
                     phrase={parsedUnifyPhrase}
                     caption="Moves ZipList onto this Passport"
                   />
+                {:else if unifyInput.trim()}
+                  <p class="text-xs font-bold text-[#5c514a]" aria-live="polite">
+                    Needs all 4 words with dashes.
+                  </p>
                 {/if}
+                <button
+                  type="submit"
+                  disabled={unifyBusy ||
+                    !parsedUnifyPhrase ||
+                    unifySamePassport}
+                  class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-3.5 py-2 text-xs font-black text-[#1e1714] shadow-[2px_2px_0px_#1e1714] transition hover:bg-[#ff459b] active:bg-[#e62e84] disabled:opacity-50"
+                >
+                  {unifyBusy
+                    ? "Moving..."
+                    : unifyIdentity
+                      ? `Move ZipList to ${unifyIdentity.name}`
+                      : "Unify Passport"}
+                </button>
                 {#if unifyError}
                   <p class="text-xs font-bold text-[#8f3a28]" aria-live="polite">
                     {unifyError}
@@ -1084,9 +1134,9 @@
           <div class="pt-1 text-center">
             <button
               type="button"
-              class="text-xs font-bold text-[#5c514a] underline decoration-[#1e1714]/25 underline-offset-2 transition hover:text-[#1e1714]"
+              class="inline-flex min-h-11 items-center justify-center px-2 -my-1 text-xs font-bold text-[#5c514a] underline decoration-[#1e1714]/25 underline-offset-2 transition hover:text-[#1e1714]"
               aria-expanded={showRedeemTarget}
-              on:click={() => (showRedeemTarget = !showRedeemTarget)}
+              on:click={toggleRedeemTarget}
             >
               {showRedeemTarget
                 ? "Hide existing Passport option"
@@ -1108,7 +1158,7 @@
                   on:input={handleRedeemTargetInput}
                   type="text"
                   placeholder="e.g. umbra-scanner-amplify-cosmos"
-                  class="min-h-10 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-sm font-bold text-[#1e1714] focus:outline-none"
+                  class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:outline-none sm:text-sm"
                   autocomplete="off"
                   autocapitalize="none"
                   spellcheck="false"
@@ -1173,31 +1223,10 @@
           </p>
         {/if}
 
-        <div class="space-y-1.5 pt-0.5">
-          <button
-            type="button"
-            class="zl-pitch-cta"
-            disabled={isStartingCheckout}
-            on:click={handleCheckout}
-          >
-            <span aria-hidden="true">✦</span>
-            <span>
-              {isStartingCheckout
-                ? "Starting checkout..."
-                : stampIdentity
-                  ? `Stamp ${stampIdentity.name}`
-                  : CONTRIBUTOR_COPY.ctaButton}
-            </span>
-          </button>
-          <p class="text-center text-xs font-bold text-[#525252]">
-            {CONTRIBUTOR_COPY.priceLine}
-          </p>
-        </div>
-
         <div class="space-y-2 text-center">
           <button
             type="button"
-            class="text-xs font-extrabold text-[#5c514a] underline decoration-[#1e1714]/30 underline-offset-2 transition hover:text-[#1e1714]"
+            class="inline-flex min-h-11 items-center justify-center px-2 -my-1 text-xs font-extrabold text-[#5c514a] underline decoration-[#1e1714]/30 underline-offset-2 transition hover:text-[#1e1714]"
             aria-expanded={showStampExisting}
             on:click={toggleStampExisting}
           >
@@ -1221,10 +1250,17 @@
                 bind:this={stampPhraseInputEl}
                 value={stampPhraseInput}
                 on:input={handleStampPhraseInput}
+                on:keydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleCheckout();
+                  }
+                }}
                 type="text"
                 autocapitalize="off"
                 autocorrect="off"
                 spellcheck="false"
+                enterkeyhint="go"
                 placeholder="e.g. umbra-scanner-amplify-cosmos"
                 maxlength={MAX_PASSPORT_CODE_LENGTH}
                 class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:border-[#1e1714] focus:outline-none sm:text-sm"
@@ -1234,9 +1270,34 @@
                   phrase={parsedStampPhrase}
                   caption="ZipList will stamp this Passport"
                 />
+              {:else if stampPhraseInput.trim()}
+                <p class="text-xs font-bold text-[#5c514a]" aria-live="polite">
+                  Needs all 4 words with dashes.
+                </p>
               {/if}
             </div>
           {/if}
+        </div>
+
+        <div class="space-y-1.5 pt-0.5">
+          <button
+            type="button"
+            class="zl-pitch-cta"
+            disabled={isStartingCheckout}
+            on:click={handleCheckout}
+          >
+            <span aria-hidden="true">✦</span>
+            <span>
+              {isStartingCheckout
+                ? "Starting checkout..."
+                : stampIdentity
+                  ? `Stamp ${stampIdentity.name}`
+                  : CONTRIBUTOR_COPY.ctaButton}
+            </span>
+          </button>
+          <p class="text-center text-xs font-bold text-[#525252]">
+            {CONTRIBUTOR_COPY.priceLine}
+          </p>
         </div>
 
         <button

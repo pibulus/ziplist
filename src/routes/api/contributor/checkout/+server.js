@@ -14,6 +14,7 @@ import {
 import {
   findLicenseByCode,
   isLicenseExpired,
+  isRetiredPasskey,
 } from "$lib/server/contributor/licenseStore.js";
 import {
   createSquareCheckout,
@@ -56,6 +57,16 @@ export async function POST(event) {
         return json(
           { error: "Enter all 4 words from an existing Passport to stamp it." },
           { status: 400 },
+        );
+      }
+
+      if (await isRetiredPasskey(targetPhrase)) {
+        return json(
+          {
+            error:
+              "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+          },
+          { status: 409 },
         );
       }
 

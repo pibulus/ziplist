@@ -41,7 +41,7 @@
 {#if identity && skin}
   <div
     class="flex items-center gap-2.5 rounded-xl border-2 border-[#1e1714] px-3 py-2 text-left shadow-[2px_2px_0px_#1e1714]"
-    style:background={skin.palette.bg[0]}
+    style:background={`linear-gradient(135deg, ${skin.palette.bg.join(", ")})`}
     style:color={skin.palette.ink}
     aria-live="polite"
   >
@@ -60,7 +60,10 @@
       <p class="truncate text-xs font-black">
         {identity.name}
       </p>
-      <p class="truncate text-[11px] font-bold opacity-80">
+      <p
+        class="truncate text-[11px] font-bold"
+        style:color={skin.palette.inkSoft || skin.palette.ink}
+      >
         {caption}
       </p>
     </div>

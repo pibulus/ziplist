@@ -26,12 +26,29 @@ const PRECACHE_ASSETS = ASSETS.filter(
     path !== VERSION_STAMP,
 );
 
-function isPrivateRoute(pathname) {
-  return (
+const SENSITIVE_QUERY_KEYS = [
+  "code",
+  "unlock",
+  "phrase",
+  "sync",
+  "k",
+  "checkout_id",
+  "claim_token",
+];
+
+function isPrivateRoute(url) {
+  const pathname = url.pathname;
+  if (
     pathname.startsWith("/api/") ||
     pathname.startsWith("/import") ||
-    pathname.startsWith("/live/")
-  );
+    pathname.startsWith("/live/") ||
+    pathname.startsWith("/passport") ||
+    pathname.startsWith("/u/") ||
+    pathname.startsWith("/contributor/")
+  ) {
+    return true;
+  }
+  return SENSITIVE_QUERY_KEYS.some((key) => url.searchParams.has(key));
 }
 
 self.addEventListener("install", (event) => {
@@ -79,8 +96,8 @@ self.addEventListener("fetch", (event) => {
   // Keep CDN/model downloads and third-party requests out of the app cache.
   if (url.origin !== self.location.origin) return;
 
-  // Don't cache API calls or private/share routes.
-  if (isPrivateRoute(url.pathname)) return;
+  // Don't cache API calls or private/share/passport routes.
+  if (isPrivateRoute(url)) return;
 
   // For app assets: cache-first (they're versioned by the build).
   // Lazy hashed chunks (e.g. DiceBear) skip install precache, then cache on first use.

@@ -56,11 +56,31 @@ export function normalizeStoredSupporterCode(code) {
     : clean;
 }
 
+const PASSPORT_AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
+const STAMPBOOK_STORAGE_PREFIX = "softstack:stamps:";
+
 export function clearStoredSupporterCode(storage) {
   const targetStorage = getStorage(storage);
   if (!targetStorage) return;
   try {
     targetStorage.removeItem(STORAGE_KEYS.SUPPORTER_PASSPORT_CODE);
+    targetStorage.removeItem(PASSPORT_AVATAR_KEY);
+    if (
+      typeof targetStorage.length === "number" &&
+      typeof targetStorage.key === "function"
+    ) {
+      const stale = [];
+      for (let i = 0; i < targetStorage.length; i++) {
+        const key = targetStorage.key(i);
+        if (
+          typeof key === "string" &&
+          key.startsWith(STAMPBOOK_STORAGE_PREFIX)
+        ) {
+          stale.push(key);
+        }
+      }
+      stale.forEach((key) => targetStorage.removeItem(key));
+    }
     if (browser && typeof window !== "undefined") {
       window.dispatchEvent(new Event("ziplist-passport-changed"));
     }
