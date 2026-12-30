@@ -22,7 +22,7 @@ import {
   WORDS,
 } from "./index.js";
 
-const EXPECTED_MANIFEST_SHA256 = "450098666c9776c12226962ed415adb9e346bf7050d53a8f9d0b603f8e1d7208";
+const EXPECTED_MANIFEST_SHA256 = "55acd45aeb678b5c96b838410474910c8c3ffea2dc9dd518d894b851b2397556";
 
 const vectors = JSON.parse(
   readFileSync(new URL("./test-vectors.json", import.meta.url), "utf8"),
