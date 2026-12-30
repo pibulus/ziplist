@@ -1,0 +1,322 @@
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+
+const CANONICAL_SECRET = "canonical-softstack-passport-secret-32-chars!!";
+const TARGET_PHRASE = "umbra-scanner-amplify-cosmos";
+const SECOND_PHRASE = "pastel-gecko-hums-softly";
+
+process.env.ZIPLIST_STORAGE_ADAPTER = "memory";
+process.env.SOFTSTACK_PASSPORT_SECRET = CANONICAL_SECRET;
+process.env.CONTRIBUTOR_UNLOCK_CODES = "ZIPPER";
+process.env.CONTRIBUTOR_VOUCHER_LIMIT = "5";
+
+const libBaseUrl = pathToFileURL(
+  path.resolve(process.cwd(), "src/lib") + "/",
+).href;
+
+const loaderSource = `
+const libBaseUrl = ${JSON.stringify(libBaseUrl)};
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "$env/dynamic/private" || specifier === "$env/dynamic/public") {
+    return { url: "virtual:" + specifier, shortCircuit: true };
+  }
+  if (specifier === "$app/environment") {
+    return { url: "virtual:$app/environment", shortCircuit: true };
+  }
+  if (specifier.startsWith("$lib/")) {
+    const target = new URL(specifier.slice(5), libBaseUrl).href;
+    return nextResolve(target, context);
+  }
+  return nextResolve(specifier, context);
+}
+export async function load(url, context, nextLoad) {
+  if (url === "virtual:$env/dynamic/private" || url === "virtual:$env/dynamic/public") {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export const env = process.env;",
+    };
+  }
+  if (url === "virtual:$app/environment") {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export const browser = false; export const dev = true;",
+    };
+  }
+  return nextLoad(url, context);
+}
+`;
+
+register(
+  `data:text/javascript;base64,${Buffer.from(loaderSource).toString("base64")}`,
+);
+
+const { POST: rekeyPost } = await import("./+server.js");
+const { GET: stampsGet } = await import("../stamps/+server.js");
+const { POST: redeemPost } = await import("../redeem/+server.js");
+const {
+  generateLicenseCode,
+  hashContributorCode,
+  hashPasskeyPhrase,
+  issueContributorToken,
+  openCheckoutPhrase,
+  sealCheckoutPhrase,
+  timingSafeHexEqual,
+  verifyContributorToken,
+} = await import("../../../../lib/server/contributor/licenseCrypto.js");
+const {
+  createLicenseForCheckout,
+  findLicenseWithHashesById,
+  issueTokenForLicense,
+  redeemLicenseByPasskey,
+} = await import("../../../../lib/server/contributor/licenseStore.js");
+const { grantPassportStamp, movePassportStamp } = await import(
+  "../../../../lib/server/contributor/stampLedger.js"
+);
+
+let clientCounter = 1;
+function makeEvent(urlPath, method, body, headers = {}) {
+  const ip = `10.1.0.${clientCounter++}`;
+  return {
+    request: new Request(`https://ziplist.app${urlPath}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...headers,
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    }),
+    getClientAddress: () => ip,
+  };
+}
+
+// 1. Sealed checkout phrase round-trip + tamper rejection
+{
+  const sealed = sealCheckoutPhrase(TARGET_PHRASE, CANONICAL_SECRET);
+  assert.equal(openCheckoutPhrase(sealed, CANONICAL_SECRET), TARGET_PHRASE);
+  assert.equal(
+    openCheckoutPhrase(
+      { ...sealed, ct: "AAAA" + sealed.ct.slice(4) },
+      CANONICAL_SECRET,
+    ),
+    "",
+  );
+  assert.equal(
+    openCheckoutPhrase(sealed, "wrong-secret-with-at-least-32-characters!!"),
+    "",
+  );
+}
+
+// 2. Unify / Rekey happy path + old passkey retirement + redeem parity
+{
+  const origCheckoutId = "dennis_ziplist_checkout_01";
+  const origCode = generateLicenseCode(origCheckoutId);
+  const minted = await createLicenseForCheckout({
+    id: origCheckoutId,
+    codeHash: hashContributorCode(origCode),
+    provider: "square",
+  });
+  const oldPhrase = minted.phrase;
+  const oldToken = issueTokenForLicense(minted.license);
+
+  // Reject unauthenticated and foreign-stamp tokens
+  const noAuthRes = await rekeyPost(
+    makeEvent("/api/contributor/rekey", "POST", {
+      targetPhrase: TARGET_PHRASE,
+    }),
+  );
+  assert.equal(noAuthRes.status, 401);
+
+  const foreignToken = issueContributorToken({
+    sub: minted.license.id,
+    tier: "contributor",
+    stamps: ["talktype"],
+  });
+  const foreignRes = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: TARGET_PHRASE },
+      { "x-ziplist-contributor-token": foreignToken },
+    ),
+  );
+  assert.equal(foreignRes.status, 401);
+
+  // Reject invalid phrase
+  const badPhraseRes = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: "not-a-valid-passkey" },
+      { "x-ziplist-contributor-token": oldToken },
+    ),
+  );
+  assert.equal(badPhraseRes.status, 400);
+
+  // Unify onto TARGET_PHRASE
+  const unifyRes = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: TARGET_PHRASE },
+      { "x-ziplist-contributor-token": oldToken },
+    ),
+  );
+  assert.equal(unifyRes.status, 200);
+  const unifyPayload = await unifyRes.json();
+  assert.equal(unifyPayload.valid, true);
+  assert.equal(unifyPayload.phrase, TARGET_PHRASE);
+  assert.equal(unifyPayload.code, generateLicenseCode(TARGET_PHRASE));
+  assert.equal(unifyPayload.unchanged, false);
+
+  const verifiedClaims = verifyContributorToken(unifyPayload.token);
+  assert.equal(verifiedClaims.sub, minted.license.id);
+  assert.deepEqual(verifiedClaims.stamps, ["ziplist"]);
+  assert.ok(verifiedClaims.visaStamps.includes("ziplist"));
+
+  // Old passkey MUST NOT redeem anymore (prevents cloning)
+  const oldRedeemRes = await redeemPost(
+    makeEvent("/api/contributor/redeem", "POST", { code: oldPhrase }),
+  );
+  assert.equal(oldRedeemRes.status, 401);
+
+  // Unified passkey redeems cleanly and returns TARGET_PHRASE (NOT old UUID phrase)
+  const newRedeemRes = await redeemPost(
+    makeEvent("/api/contributor/redeem", "POST", { code: TARGET_PHRASE }),
+  );
+  assert.equal(newRedeemRes.status, 200);
+  const newRedeemPayload = await newRedeemRes.json();
+  assert.equal(newRedeemPayload.valid, true);
+  assert.equal(newRedeemPayload.phrase, TARGET_PHRASE);
+  assert.equal(newRedeemPayload.code, generateLicenseCode(TARGET_PHRASE));
+
+  // Server record stores hash only and matches TARGET_PHRASE
+  const stored = await findLicenseWithHashesById(minted.license.id);
+  assert.equal(stored.customPhrase, true);
+  assert.ok(
+    timingSafeHexEqual(stored.phraseHash, hashPasskeyPhrase(TARGET_PHRASE)),
+  );
+  assert.equal(stored.phrase, undefined);
+
+  // Idempotent second unify onto same phrase succeeds cleanly
+  const sameRes = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: TARGET_PHRASE },
+      { "x-ziplist-contributor-token": unifyPayload.token },
+    ),
+  );
+  assert.equal(sameRes.status, 200);
+  const samePayload = await sameRes.json();
+  assert.equal(samePayload.unchanged, true);
+
+  // GET /api/contributor/stamps returns stamps for authenticated holder
+  const stampsRes = await stampsGet(
+    makeEvent("/api/contributor/stamps", "GET", undefined, {
+      "x-ziplist-contributor-token": unifyPayload.token,
+    }),
+  );
+  assert.equal(stampsRes.status, 200);
+  const stampsPayload = await stampsRes.json();
+  assert.deepEqual(stampsPayload.stamps, ["ziplist"]);
+}
+
+// 3. Conflict protection: second user cannot hijack TARGET_PHRASE (409)
+{
+  const otherCheckout = "other_holder_checkout_02";
+  const otherMinted = await createLicenseForCheckout({
+    id: otherCheckout,
+    codeHash: hashContributorCode(generateLicenseCode(otherCheckout)),
+    provider: "square",
+  });
+  const otherToken = issueTokenForLicense(otherMinted.license);
+
+  const conflictRes = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: TARGET_PHRASE },
+      { "x-ziplist-contributor-token": otherToken },
+    ),
+  );
+  assert.equal(conflictRes.status, 409);
+
+  // Original holder still owns TARGET_PHRASE and second holder still owns theirs
+  assert.ok(await redeemLicenseByPasskey(TARGET_PHRASE));
+  assert.ok(await redeemLicenseByPasskey(otherMinted.phrase));
+}
+
+// 4. Bring Your 4 Words: voucher redemption with targetPhrase stamps exact 4 words
+{
+  const voucherRes = await redeemPost(
+    makeEvent("/api/contributor/redeem", "POST", {
+      code: "ZIPPER",
+      targetPhrase: SECOND_PHRASE,
+    }),
+  );
+  assert.equal(voucherRes.status, 200);
+  const voucherPayload = await voucherRes.json();
+  assert.equal(voucherPayload.valid, true);
+  assert.equal(voucherPayload.phrase, SECOND_PHRASE);
+  assert.equal(voucherPayload.code, generateLicenseCode(SECOND_PHRASE));
+
+  // Redeeming a second voucher targeting the same active passkey must 409
+  const dupVoucherRes = await redeemPost(
+    makeEvent("/api/contributor/redeem", "POST", {
+      code: "ZIPPER",
+      targetPhrase: SECOND_PHRASE,
+    }),
+  );
+  assert.equal(dupVoucherRes.status, 409);
+}
+
+// 5. Stamp Ledger client signs requests and fails open cleanly
+{
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+    return new Response(JSON.stringify({ stamps: ["ziplist", "talktype"] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const stamps = await grantPassportStamp({
+    codeHash: hashContributorCode(generateLicenseCode(TARGET_PHRASE)),
+    app: "ziplist",
+    secret: CANONICAL_SECRET,
+    baseUrl: "https://passport-stamps.example.workers.dev",
+    fetchImpl: mockFetch,
+  });
+  assert.deepEqual(stamps, ["ziplist", "talktype"]);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].headers["x-passport-ts"]);
+  assert.match(calls[0].headers["x-passport-sig"], /^[a-f0-9]{64}$/);
+
+  const moved = await movePassportStamp({
+    fromCodeHash: "a".repeat(64),
+    toCodeHash: "b".repeat(64),
+    app: "ziplist",
+    secret: CANONICAL_SECRET,
+    baseUrl: "https://passport-stamps.example.workers.dev",
+    fetchImpl: mockFetch,
+  });
+  assert.deepEqual(moved, ["ziplist", "talktype"]);
+
+  // Fail-open when edge worker is down
+  const offlineStamps = await grantPassportStamp({
+    codeHash: "b".repeat(64),
+    app: "ziplist",
+    secret: CANONICAL_SECRET,
+    baseUrl: "https://passport-stamps.example.workers.dev",
+    fetchImpl: async () => {
+      throw new Error("network down");
+    },
+  });
+  assert.deepEqual(offlineStamps, ["ziplist"]);
+}
+
+console.log("✓ ZipList unify, targetPhrase checkout/voucher & stamp ledger tests passed");

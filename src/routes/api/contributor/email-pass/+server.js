@@ -9,11 +9,13 @@ import { enforceRateLimit } from "$lib/server/rateLimiter.js";
 import {
   generateLicenseCode,
   generatePasskeyPhrase,
+  hashPasskeyPhrase,
+  timingSafeHexEqual,
   verifyContributorToken,
 } from "$lib/server/contributor/licenseCrypto.js";
 import {
   clearPasskeyFailures,
-  findLicenseById,
+  findLicenseWithHashesById,
   isLicenseExpired,
   isPasskeyLockedOut,
   recordPasskeyFailure,
@@ -99,29 +101,49 @@ export async function POST(event) {
     // 1. Authenticated Passport holder: resolve STRICTLY from tokenClaims.sub
     //    so one holder can never query or exfiltrate another holder's SS- ID.
     if (tokenClaims?.tier === "contributor" && tokenClaims?.sub) {
-      const ownedLicense = await findLicenseById(tokenClaims.sub);
+      const ownedLicense = await findLicenseWithHashesById(tokenClaims.sub);
       if (
         ownedLicense?.checkoutId &&
         ownedLicense.status === "active" &&
         !isLicenseExpired(ownedLicense)
       ) {
-        const expectedPhrase = generatePasskeyPhrase(ownedLicense.checkoutId);
-        const expectedCode = generateLicenseCode(expectedPhrase);
         const suppliedPhrase = parseFourWordPasskey(rawInput)?.phrase || "";
-
-        // If the client also sent a code/phrase, ensure it matches their own license
-        const matchesOwner =
-          !rawInput ||
-          normalizedCode === expectedCode ||
-          suppliedPhrase === expectedPhrase;
-
-        if (matchesOwner) {
-          isLifetime = Boolean(
-            ownedLicense.lifetime || ownedLicense.source === "voucher",
+        if (ownedLicense.customPhrase) {
+          // Unified/adopted passkeys are stored only as PBKDF2 hashes server-side:
+          // verify the caller-supplied 4-word passkey against the stored hash.
+          const phraseMatches = Boolean(
+            suppliedPhrase &&
+            ownedLicense.phraseHash &&
+            timingSafeHexEqual(
+              hashPasskeyPhrase(suppliedPhrase),
+              ownedLicense.phraseHash,
+            ),
           );
-          licenseExpiry = isLifetime ? "" : ownedLicense.expiresAt || "";
-          canonicalCode = expectedCode;
-          canonicalPhrase = expectedPhrase;
+          if (phraseMatches) {
+            isLifetime = Boolean(
+              ownedLicense.lifetime || ownedLicense.source === "voucher",
+            );
+            licenseExpiry = isLifetime ? "" : ownedLicense.expiresAt || "";
+            canonicalPhrase = suppliedPhrase;
+            canonicalCode = generateLicenseCode(suppliedPhrase);
+          }
+        } else {
+          const expectedPhrase = generatePasskeyPhrase(ownedLicense.checkoutId);
+          const expectedCode = generateLicenseCode(expectedPhrase);
+          // If the client also sent a code/phrase, ensure it matches their own license
+          const matchesOwner =
+            !rawInput ||
+            normalizedCode === expectedCode ||
+            suppliedPhrase === expectedPhrase;
+
+          if (matchesOwner) {
+            isLifetime = Boolean(
+              ownedLicense.lifetime || ownedLicense.source === "voucher",
+            );
+            licenseExpiry = isLifetime ? "" : ownedLicense.expiresAt || "";
+            canonicalCode = expectedCode;
+            canonicalPhrase = expectedPhrase;
+          }
         }
       }
     }
@@ -143,11 +165,15 @@ export async function POST(event) {
       const activeLicense = await redeemLicenseByPasskey(rawInput);
       if (activeLicense?.checkoutId) {
         await clearPasskeyFailures(rawInput);
+        const parsedInput = parseFourWordPasskey(rawInput);
         isLifetime = Boolean(
           activeLicense.lifetime || activeLicense.source === "voucher",
         );
         licenseExpiry = isLifetime ? "" : activeLicense.expiresAt || "";
-        canonicalPhrase = generatePasskeyPhrase(activeLicense.checkoutId);
+        canonicalPhrase =
+          activeLicense.customPhrase && parsedInput
+            ? parsedInput.phrase
+            : generatePasskeyPhrase(activeLicense.checkoutId);
         canonicalCode = generateLicenseCode(canonicalPhrase);
       } else {
         await recordPasskeyFailure(rawInput);

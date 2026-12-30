@@ -2,11 +2,15 @@ import crypto from "node:crypto";
 import { json } from "@sveltejs/kit";
 import { enforceRateLimit } from "$lib/server/rateLimiter.js";
 import { getCheckoutById } from "$lib/server/payments/paymentStore.js";
-import { hashSensitiveValue } from "$lib/server/contributor/licenseCrypto.js";
+import {
+  hashContributorCode,
+  hashSensitiveValue,
+} from "$lib/server/contributor/licenseCrypto.js";
 import {
   createLicenseForCheckout,
   issueTokenForLicense,
 } from "$lib/server/contributor/licenseStore.js";
+import { grantPassportStamp } from "$lib/server/contributor/stampLedger.js";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
@@ -53,8 +57,14 @@ export async function GET(event) {
   }
 
   try {
-    const { license, code, phrase } = await createLicenseForCheckout(checkout);
-    const token = issueTokenForLicense(license);
+    const { license, code, phrase, codeHash } =
+      await createLicenseForCheckout(checkout);
+    const resolvedHash = codeHash || (code ? hashContributorCode(code) : "");
+    const visaStamps = await grantPassportStamp({
+      codeHash: resolvedHash,
+      app: "ziplist",
+    });
+    const token = issueTokenForLicense(license, { visaStamps });
 
     return json(
       {
@@ -63,6 +73,7 @@ export async function GET(event) {
         phrase,
         token,
         license,
+        visaStamps,
       },
       { headers: NO_STORE_HEADERS },
     );

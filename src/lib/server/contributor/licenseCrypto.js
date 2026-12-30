@@ -161,6 +161,88 @@ export function hashContributorCode(code, secret = getContributorSecret()) {
   return hashSensitiveValue(normalized, secret);
 }
 
+export function timingSafeHexEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+export function stampLedgerIdForCodeHash(
+  codeHash,
+  secret = getContributorSecret(),
+) {
+  const clean = String(codeHash ?? "")
+    .trim()
+    .toLowerCase();
+  if (!clean) return "";
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`softstack-stamp-ledger:${clean}`)
+    .digest("hex")
+    .toLowerCase();
+}
+
+function checkoutPhraseKey(secret = getContributorSecret()) {
+  return crypto
+    .createHash("sha256")
+    .update(`softstack-checkout-phrase-v1:${secret}`)
+    .digest();
+}
+
+/**
+ * Encrypt a user-supplied target 4-word passkey for short-lived pending
+ * checkout storage so Netlify Blobs never holds plaintext passkeys at rest.
+ */
+export function sealCheckoutPhrase(phrase, secret = getContributorSecret()) {
+  const parsed = parseFourWordPasskey(phrase);
+  if (!parsed) throw new Error("Invalid 4-word passkey");
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv(
+    "aes-256-gcm",
+    checkoutPhraseKey(secret),
+    iv,
+  );
+  const ct = Buffer.concat([
+    cipher.update(parsed.phrase, "utf8"),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    iv: iv.toString("base64url"),
+    tag: tag.toString("base64url"),
+    ct: ct.toString("base64url"),
+  };
+}
+
+export function openCheckoutPhrase(sealed, secret = getContributorSecret()) {
+  if (
+    !sealed ||
+    typeof sealed !== "object" ||
+    sealed.v !== 1 ||
+    typeof sealed.iv !== "string" ||
+    typeof sealed.tag !== "string" ||
+    typeof sealed.ct !== "string"
+  ) {
+    return "";
+  }
+  try {
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      checkoutPhraseKey(secret),
+      Buffer.from(sealed.iv, "base64url"),
+    );
+    decipher.setAuthTag(Buffer.from(sealed.tag, "base64url"));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(sealed.ct, "base64url")),
+      decipher.final(),
+    ]).toString("utf8");
+    return parseFourWordPasskey(plaintext)?.phrase || "";
+  } catch {
+    return "";
+  }
+}
+
 export function issueContributorToken(
   payload,
   secret = getContributorSecret(),

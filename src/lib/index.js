@@ -156,14 +156,19 @@ export function readContributorTerm(token = getContributorTokenSnapshot()) {
 
 /**
  * Read earned SoftStack Passport Visa Stamps from the signed contributor token.
- * Falls back to `["ziplist"]` when the holder is unlocked with a legacy unstamped token.
+ * Prefers cosmetic cross-app `visaStamps` (from the Edge Stamp Ledger) while
+ * keeping `stamps` strictly scoped to per-app entitlements.
+ * Falls back to `["ziplist"]` when the holder is unlocked with a legacy token.
  */
 export function readContributorStamps(token = getContributorTokenSnapshot()) {
   const claims = readTokenClaims(token);
-  if (Array.isArray(claims?.stamps)) {
-    const clean = claims.stamps.filter((s) => typeof s === "string" && s.trim());
-    if (clean.length > 0) return clean;
-  }
+  const rawList = Array.isArray(claims?.visaStamps)
+    ? claims.visaStamps
+    : Array.isArray(claims?.stamps)
+      ? claims.stamps
+      : [];
+  const clean = rawList.filter((s) => typeof s === "string" && s.trim());
+  if (clean.length > 0) return clean;
   return claims ? ["ziplist"] : [];
 }
 

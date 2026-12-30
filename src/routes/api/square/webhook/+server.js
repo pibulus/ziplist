@@ -12,6 +12,8 @@ import {
   markCheckoutPaidById,
 } from "$lib/server/payments/paymentStore.js";
 import { createLicenseForCheckout } from "$lib/server/contributor/licenseStore.js";
+import { hashContributorCode } from "$lib/server/contributor/licenseCrypto.js";
+import { grantPassportStamp } from "$lib/server/contributor/stampLedger.js";
 import { sendContributorPassportEmail } from "$lib/server/email/contributorEmail.js";
 
 function getNotificationUrl(event) {
@@ -84,8 +86,15 @@ export async function POST(event) {
     // Square to retry forever while the customer silently has no license.
     // Log loudly instead so a paid-but-no-license checkout can be recovered.
     try {
-      const { license, code, phrase } =
+      const { license, code, phrase, codeHash } =
         await createLicenseForCheckout(paidCheckout);
+      const resolvedHash = codeHash || (code ? hashContributorCode(code) : "");
+      if (resolvedHash) {
+        await grantPassportStamp({
+          codeHash: resolvedHash,
+          app: "ziplist",
+        }).catch(() => {});
+      }
       if (
         payment.buyer_email_address &&
         code &&

@@ -3,6 +3,7 @@ import { env } from "$env/dynamic/private";
 import { storage } from "../storage/index.js";
 import { mutateWithCas } from "../storage/storeLock.js";
 import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
+import { normalizeStamps } from "$lib/softstack-passport/stamps.js";
 import { PRICING } from "$lib/config/pricing.js";
 import {
   generateLicenseCode,
@@ -13,6 +14,8 @@ import {
   issueContributorToken,
   licenseIdForCheckout,
   normalizePasskeyPhrase,
+  openCheckoutPhrase,
+  sealCheckoutPhrase,
 } from "./licenseCrypto.js";
 
 const STORE_KEY = "contributor-licenses";
@@ -184,6 +187,18 @@ export async function findLicenseById(id) {
   return matched ? publicLicense(matched) : null;
 }
 
+/**
+ * Internal server helper returning the raw license record (including codeHash
+ * and phraseHash) for authenticated ownership checks, rekeying, and Stamp Ledger
+ * lookups. Never send this object directly to clients.
+ */
+export async function findLicenseWithHashesById(id) {
+  if (!id || typeof id !== "string") return null;
+  const store = await readStore();
+  const matched = store.licenses.find((candidate) => candidate.id === id);
+  return matched ? { ...matched } : null;
+}
+
 export async function findLicenseByCode(
   code,
   { secret = getContributorSecret() } = {},
@@ -220,6 +235,10 @@ export async function createLicenseForCheckout(checkout) {
     throw new Error("Checkout is missing license data");
   }
 
+  const targetPhrase = checkout.targetPhraseSealed
+    ? openCheckoutPhrase(checkout.targetPhraseSealed)
+    : parseFourWordPasskey(checkout.targetPhrase || "")?.phrase || "";
+
   let indexTarget = null;
   const result = await mutateWithCas(storage, STORE_KEY, async (raw) => {
     const store = normalizeLicenseStore(raw);
@@ -233,33 +252,106 @@ export async function createLicenseForCheckout(checkout) {
 
     if (existingIdx >= 0) {
       const existing = { ...store.licenses[existingIdx] };
-      const canonicalSeed = existing.checkoutId || checkout.id;
-      const phrase = generatePasskeyPhrase(canonicalSeed);
-      const code = generateLicenseCode(phrase);
-      const phraseHash = hashPasskeyPhrase(phrase);
-      indexTarget = { phraseHash, codeHash: existing.codeHash };
+      const isSameCheckout =
+        existing.checkoutId === checkout.id ||
+        (Boolean(checkout.providerPaymentId) &&
+          existing.providerPaymentId === checkout.providerPaymentId);
+
+      // Renew an expired license if a fresh checkout targeted its passkey.
+      if (!isSameCheckout && isLicenseExpired(existing)) {
+        const now = new Date().toISOString();
+        const phrase =
+          targetPhrase ||
+          (existing.customPhrase
+            ? ""
+            : generatePasskeyPhrase(existing.checkoutId || checkout.id));
+        const code = phrase
+          ? generateLicenseCode(phrase)
+          : generateLicenseCode(checkout.id);
+        const phraseHash = phrase
+          ? hashPasskeyPhrase(phrase)
+          : existing.phraseHash;
+        existing.status = "active";
+        existing.latestCheckoutId = checkout.id;
+        existing.providerPaymentId =
+          checkout.providerPaymentId || existing.providerPaymentId || null;
+        existing.providerOrderId =
+          checkout.providerOrderId || existing.providerOrderId || null;
+        existing.amount = checkout.amount || existing.amount || null;
+        existing.currency = checkout.currency || existing.currency || null;
+        existing.renewedAt = now;
+        existing.expiresAt = isLifetimeLicense(existing)
+          ? null
+          : checkout.expiresAt ||
+            new Date(
+              Date.parse(now) + PRICING.termDays * 24 * 60 * 60 * 1000,
+            ).toISOString();
+        if (phraseHash) {
+          existing.phraseHash = phraseHash;
+          store.passkeys[passkeyKey(phraseHash)] = existing.codeHash;
+          indexTarget = { phraseHash, codeHash: existing.codeHash };
+        }
+        store.licenses[existingIdx] = existing;
+        return {
+          nextData: store,
+          result: {
+            license: publicLicense(existing),
+            code,
+            phrase,
+            codeHash: existing.codeHash,
+            renewed: true,
+          },
+        };
+      }
+
+      const phrase =
+        targetPhrase ||
+        (existing.customPhrase
+          ? ""
+          : generatePasskeyPhrase(existing.checkoutId || checkout.id));
+      const code = phrase ? generateLicenseCode(phrase) : "";
+      const phraseHash = phrase
+        ? hashPasskeyPhrase(phrase)
+        : existing.phraseHash;
+      if (phraseHash) {
+        indexTarget = { phraseHash, codeHash: existing.codeHash };
+      }
 
       if (
-        existing.phraseHash !== phraseHash ||
-        store.passkeys[passkeyKey(phraseHash)] !== existing.codeHash
+        phraseHash &&
+        (existing.phraseHash !== phraseHash ||
+          store.passkeys[passkeyKey(phraseHash)] !== existing.codeHash)
       ) {
         existing.phraseHash = phraseHash;
         store.licenses[existingIdx] = existing;
         store.passkeys[passkeyKey(phraseHash)] = existing.codeHash;
         return {
           nextData: store,
-          result: { license: publicLicense(existing), code, phrase },
+          result: {
+            license: publicLicense(existing),
+            code,
+            phrase,
+            codeHash: existing.codeHash,
+          },
         };
       }
 
       return {
         skipWrite: true,
-        result: { license: publicLicense(existing), code, phrase },
+        result: {
+          license: publicLicense(existing),
+          code,
+          phrase,
+          codeHash: existing.codeHash,
+        },
       };
     }
 
-    const phrase = generatePasskeyPhrase(checkout.id);
+    const phrase = targetPhrase || generatePasskeyPhrase(checkout.id);
     const code = generateLicenseCode(phrase);
+    const codeHash = targetPhrase
+      ? hashContributorCode(code)
+      : checkout.codeHash;
     const phraseHash = hashPasskeyPhrase(phrase);
     const now = new Date().toISOString();
     const isLifetime = Boolean(
@@ -267,8 +359,9 @@ export async function createLicenseForCheckout(checkout) {
     );
     const license = {
       id: licenseIdForCheckout(checkout.id),
-      codeHash: checkout.codeHash,
+      codeHash,
       phraseHash,
+      customPhrase: Boolean(targetPhrase),
       tier: "contributor",
       status: "active",
       source: checkout.provider || "unknown",
@@ -290,12 +383,12 @@ export async function createLicenseForCheckout(checkout) {
     };
 
     store.licenses.push(license);
-    store.passkeys[passkeyKey(phraseHash)] = checkout.codeHash;
-    indexTarget = { phraseHash, codeHash: checkout.codeHash };
+    store.passkeys[passkeyKey(phraseHash)] = codeHash;
+    indexTarget = { phraseHash, codeHash };
 
     return {
       nextData: store,
-      result: { license: publicLicense(license), code, phrase },
+      result: { license: publicLicense(license), code, phrase, codeHash },
     };
   });
 
@@ -380,7 +473,15 @@ export async function redeemStoredLicense(code) {
     updated.redeemedAt = updated.redeemedAt || now;
     updated.lastSeenAt = now;
 
-    if (updated.checkoutId) {
+    if (updated.customPhrase) {
+      if (updated.phraseHash) {
+        store.passkeys[passkeyKey(updated.phraseHash)] = updated.codeHash;
+        indexTarget = {
+          phraseHash: updated.phraseHash,
+          codeHash: updated.codeHash,
+        };
+      }
+    } else if (updated.checkoutId) {
       const phrase = generatePasskeyPhrase(updated.checkoutId);
       const phraseHash = hashPasskeyPhrase(phrase);
       updated.phraseHash = phraseHash;
@@ -408,7 +509,8 @@ async function migrateLicenseRecordToCurrent(existingLicense) {
   if (
     !existingLicense ||
     existingLicense.status !== "active" ||
-    !existingLicense.checkoutId
+    !existingLicense.checkoutId ||
+    existingLicense.customPhrase
   ) {
     return null;
   }
@@ -604,11 +706,140 @@ export async function upgradeAuthenticatedTokenLicense({
   };
 }
 
-export function issueTokenForLicense(license) {
+export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
+  const parsed = parseFourWordPasskey(targetPhrase);
+  if (!parsed) {
+    const error = new Error(
+      "Enter a valid 4-word passkey from an existing Passport.",
+    );
+    error.code = "INVALID_TARGET_PHRASE";
+    throw error;
+  }
+
+  const newPhrase = parsed.phrase;
+  const newCode = generateLicenseCode(newPhrase);
+  const newCodeHash = hashContributorCode(newCode);
+  const newPhraseHash = hashPasskeyPhrase(newPhrase);
+
+  let oldPhraseHashToRetire = "";
+  let newIndexTarget = null;
+
+  const outcome = await mutateWithCas(storage, STORE_KEY, async (raw) => {
+    const store = normalizeLicenseStore(raw);
+    const idx = store.licenses.findIndex(
+      (candidate) => candidate.id === licenseId,
+    );
+    if (idx < 0) {
+      const error = new Error("Active ZipList Passport not found.");
+      error.code = "LICENSE_NOT_FOUND";
+      throw error;
+    }
+
+    const existing = store.licenses[idx];
+    if (existing.status !== "active") {
+      const error = new Error("This ZipList Passport is not active.");
+      error.code = "LICENSE_INACTIVE";
+      throw error;
+    }
+    if (isLicenseExpired(existing)) {
+      const error = new Error(
+        "This Passport has lapsed. Renew it before unifying.",
+      );
+      error.code = "PASSPORT_EXPIRED";
+      throw error;
+    }
+
+    if (
+      existing.codeHash === newCodeHash &&
+      existing.phraseHash === newPhraseHash
+    ) {
+      return {
+        skipWrite: true,
+        result: {
+          unchanged: true,
+          license: publicLicense(existing),
+          code: newCode,
+          phrase: newPhrase,
+          oldCodeHash: existing.codeHash,
+          newCodeHash,
+        },
+      };
+    }
+
+    const linkedHash = store.passkeys[passkeyKey(newPhraseHash)] || null;
+    const conflict = store.licenses.find(
+      (candidate) =>
+        candidate.id !== existing.id &&
+        (candidate.codeHash === newCodeHash ||
+          candidate.phraseHash === newPhraseHash ||
+          (linkedHash && candidate.codeHash === linkedHash)),
+    );
+    if (conflict) {
+      const error = new Error(
+        "Those 4 words are already linked to another ZipList Passport. Use Switch passkey instead.",
+      );
+      error.code = "PASSPORT_CONFLICT";
+      throw error;
+    }
+
+    const oldCodeHash = existing.codeHash;
+    const oldPhraseHash =
+      existing.phraseHash ||
+      (!existing.customPhrase && existing.checkoutId
+        ? hashPasskeyPhrase(generatePasskeyPhrase(existing.checkoutId))
+        : "");
+
+    if (oldPhraseHash && oldPhraseHash !== newPhraseHash) {
+      delete store.passkeys[passkeyKey(oldPhraseHash)];
+      oldPhraseHashToRetire = oldPhraseHash;
+    }
+
+    const now = new Date().toISOString();
+    const updated = {
+      ...existing,
+      codeHash: newCodeHash,
+      phraseHash: newPhraseHash,
+      customPhrase: true,
+      rekeyedAt: now,
+      lastSeenAt: now,
+    };
+    store.licenses[idx] = updated;
+    store.passkeys[passkeyKey(newPhraseHash)] = newCodeHash;
+    newIndexTarget = { phraseHash: newPhraseHash, codeHash: newCodeHash };
+
+    return {
+      nextData: store,
+      result: {
+        unchanged: false,
+        license: publicLicense(updated),
+        code: newCode,
+        phrase: newPhrase,
+        oldCodeHash,
+        newCodeHash,
+      },
+    };
+  });
+
+  if (newIndexTarget) {
+    await indexPasskey(newIndexTarget.phraseHash, newIndexTarget.codeHash);
+  }
+  if (oldPhraseHashToRetire && oldPhraseHashToRetire !== newPhraseHash) {
+    await storage.set(passkeyKey(oldPhraseHashToRetire), {
+      retired: true,
+      codeHash: null,
+    });
+  }
+
+  return outcome;
+}
+
+export function issueTokenForLicense(license, { visaStamps } = {}) {
   const lifetime = isLifetimeLicense(license);
+  const resolvedVisaStamps = normalizeStamps(visaStamps, "ziplist");
   return issueContributorToken({
     sub: license.id,
     stamps: ["ziplist"],
+    visaStamps: resolvedVisaStamps,
     app: "ziplist",
     tier: license.tier || "contributor",
     source: license.source || "license",
@@ -632,18 +863,43 @@ async function claimVoucherSlot() {
   });
 }
 
-export async function createVoucherLicense() {
+export async function createVoucherLicense({ targetPhrase = "" } = {}) {
+  let parsedPhrase = "";
+  if (targetPhrase && String(targetPhrase).trim()) {
+    parsedPhrase = parseFourWordPasskey(targetPhrase)?.phrase || "";
+    if (!parsedPhrase) {
+      const error = new Error(
+        "Enter a valid 4-word passkey from an existing Passport.",
+      );
+      error.code = "INVALID_TARGET_PHRASE";
+      throw error;
+    }
+    const existing = await findLicenseByCode(parsedPhrase);
+    if (existing && existing.status === "active" && !isLicenseExpired(existing)) {
+      const error = new Error(
+        "Those 4 words already unlock ZipList. Enter them directly to link this device.",
+      );
+      error.code = "PASSPORT_CONFLICT";
+      throw error;
+    }
+  }
+
   if (!(await claimVoucherSlot())) {
     const error = new Error("This unlock word has been fully claimed.");
     error.code = "VOUCHER_LIMIT";
     throw error;
   }
   const id = `voucher_${randomUUID()}`;
-  const code = generateLicenseCode(id);
+  const code = parsedPhrase
+    ? generateLicenseCode(parsedPhrase)
+    : generateLicenseCode(id);
   const codeHash = hashContributorCode(code);
   return createLicenseForCheckout({
     id,
     codeHash,
+    ...(parsedPhrase
+      ? { targetPhraseSealed: sealCheckoutPhrase(parsedPhrase) }
+      : {}),
     provider: "voucher",
     lifetime: true,
   });

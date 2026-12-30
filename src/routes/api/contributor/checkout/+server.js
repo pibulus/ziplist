@@ -2,13 +2,19 @@ import crypto from "crypto";
 import { env } from "$env/dynamic/private";
 import { env as publicEnv } from "$env/dynamic/public";
 import { json } from "@sveltejs/kit";
+import { parseFourWordPasskey } from "$lib/softstack-passport/index.js";
 import { enforceRateLimit } from "$lib/server/rateLimiter.js";
 import {
   generateClaimToken,
   generateLicenseCode,
   hashContributorCode,
   hashSensitiveValue,
+  sealCheckoutPhrase,
 } from "$lib/server/contributor/licenseCrypto.js";
+import {
+  findLicenseByCode,
+  isLicenseExpired,
+} from "$lib/server/contributor/licenseStore.js";
 import {
   createSquareCheckout,
   isSquareCheckoutConfigured,
@@ -39,9 +45,41 @@ export async function POST(event) {
   }
 
   try {
+    const body = await event.request.json().catch(() => ({}));
+    const rawTargetPhrase =
+      typeof body?.targetPhrase === "string" ? body.targetPhrase.trim() : "";
+    let targetPhrase = "";
+
+    if (rawTargetPhrase) {
+      targetPhrase = parseFourWordPasskey(rawTargetPhrase)?.phrase || "";
+      if (!targetPhrase) {
+        return json(
+          { error: "Enter all 4 words from an existing Passport to stamp it." },
+          { status: 400 },
+        );
+      }
+
+      const existing = await findLicenseByCode(targetPhrase);
+      if (
+        existing &&
+        existing.status === "active" &&
+        !isLicenseExpired(existing)
+      ) {
+        return json(
+          {
+            error:
+              "Those 4 words already unlock ZipList. Tap 'Already have a Passport key?' to link this device.",
+          },
+          { status: 409 },
+        );
+      }
+    }
+
     const checkoutId = crypto.randomUUID();
     const claimToken = generateClaimToken();
-    const licenseCode = generateLicenseCode(checkoutId);
+    const licenseCode = targetPhrase
+      ? generateLicenseCode(targetPhrase)
+      : generateLicenseCode(checkoutId);
     const redirectUrl = `${getAppOrigin(event)}/contributor/success?checkout_id=${encodeURIComponent(
       checkoutId,
     )}`;
@@ -57,6 +95,9 @@ export async function POST(event) {
       status: "pending",
       claimTokenHash: hashSensitiveValue(claimToken),
       codeHash: hashContributorCode(licenseCode),
+      ...(targetPhrase
+        ? { targetPhraseSealed: sealCheckoutPhrase(targetPhrase) }
+        : {}),
       providerCheckoutId: squareCheckout.paymentLinkId,
       providerOrderId: squareCheckout.providerOrderId,
       checkoutUrl: squareCheckout.checkoutUrl,

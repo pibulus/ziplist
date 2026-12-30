@@ -19,9 +19,13 @@
   import { soundService } from "$lib/services/infrastructure/soundService";
   import { hapticService } from "$lib/services/infrastructure";
   import MembershipCard from "$lib/components/ui/MembershipCard.svelte";
+  import PassportIdentityChip from "$lib/components/ui/PassportIdentityChip.svelte";
   import SyncPresence from "$lib/components/ui/SyncPresence.svelte";
   import Confetti from "$lib/components/ui/Confetti.svelte";
-  import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
+  import {
+    generateMemberIdentity,
+    parseFourWordPasskey,
+  } from "$lib/softstack-passport/identity.js";
   import {
     readStoredSupporterCode,
     saveStoredSupporterCode,
@@ -69,10 +73,21 @@
   let wordsError = "";
   let wordsBusy = false;
   let wordsInputEl;
+  let showUnifyForm = false;
+  let unifyInput = "";
+  let unifyError = "";
+  let unifyBusy = false;
+  let unifyInputEl;
+  let showStampExisting = false;
+  let stampPhraseInput = "";
+  let stampPhraseInputEl;
+  let showRedeemTarget = false;
+  let redeemTargetInput = "";
   let justSynced = false;
   let confirmingDisconnect = false;
   let isHydratingPassport = false;
   let hydrationStatus = "idle";
+  let stampsFetchSeq = 0;
 
   let passportExpiry = null;
   let passportIsLifetime = false;
@@ -101,6 +116,13 @@
 
   $: parsedPhrase = parseFourWordPasskey(passportCode)?.phrase || "";
   $: hasPasskey = Boolean(parsedPhrase);
+  $: parsedUnifyPhrase = parseFourWordPasskey(unifyInput)?.phrase || "";
+  $: parsedStampPhrase = parseFourWordPasskey(stampPhraseInput)?.phrase || "";
+  $: stampIdentity = parsedStampPhrase
+    ? generateMemberIdentity("", "", { phrase: parsedStampPhrase })
+    : null;
+  $: parsedRedeemTarget =
+    parseFourWordPasskey(redeemTargetInput)?.phrase || "";
 
   $: hashSeed = passportCode || ($isContributor ? "contributor-active" : "");
 
@@ -159,18 +181,47 @@
     }
   }
 
+  async function syncRemoteStamps() {
+    if (!browser || !$isContributor) return;
+    const token = getContributorTokenSnapshot();
+    if (!token) return;
+    const seq = ++stampsFetchSeq;
+    try {
+      const res = await fetch("/api/contributor/stamps", {
+        headers: { "x-ziplist-contributor-token": token },
+      });
+      if (!res.ok || seq !== stampsFetchSeq) return;
+      const data = await res.json().catch(() => null);
+      if (
+        seq === stampsFetchSeq &&
+        Array.isArray(data?.stamps) &&
+        data.stamps.length > 0
+      ) {
+        passportStamps = data.stamps;
+      }
+    } catch {
+      // Fail open to local/JWT stamps
+    }
+  }
+
   function handleModalOpened() {
     refreshStoredPassport();
-    if ($isContributor && !parseFourWordPasskey(passportCode)?.phrase) {
-      void hydrateMissingPasskey();
+    if ($isContributor) {
+      if (!parseFourWordPasskey(passportCode)?.phrase) {
+        void hydrateMissingPasskey();
+      }
+      void syncRemoteStamps();
     }
   }
 
   onMount(() => {
     if (!browser) return;
     refreshStoredPassport();
-    if ($isContributor && !parseFourWordPasskey(passportCode)?.phrase) {
-      void hydrateMissingPasskey();
+    if ($isContributor) {
+      if (!parseFourWordPasskey(passportCode)?.phrase) {
+        void hydrateMissingPasskey();
+      }
+      void syncRemoteStamps();
     }
     window.addEventListener("ziplist-passport-changed", refreshStoredPassport);
     window.addEventListener(
@@ -220,6 +271,21 @@
     wordsInput = applyPasskeyInputEvent(event);
   }
 
+  function handleUnifyInput(event) {
+    unifyInput = applyPasskeyInputEvent(event);
+    unifyError = "";
+  }
+
+  function handleStampPhraseInput(event) {
+    stampPhraseInput = applyPasskeyInputEvent(event);
+    errorMessage = "";
+  }
+
+  function handleRedeemTargetInput(event) {
+    redeemTargetInput = applyPasskeyInputEvent(event);
+    errorMessage = "";
+  }
+
   function handleClose() {
     closeModal();
   }
@@ -236,6 +302,13 @@
       showWordsForm = false;
       wordsInput = "";
       wordsError = "";
+      showUnifyForm = false;
+      unifyInput = "";
+      unifyError = "";
+      showStampExisting = false;
+      stampPhraseInput = "";
+      showRedeemTarget = false;
+      redeemTargetInput = "";
       justSynced = false;
       confirmingDisconnect = false;
     }, ANIMATION.MODAL.CLOSE_DURATION);
@@ -247,6 +320,7 @@
     showEmailForm = !showEmailForm;
     if (showEmailForm) {
       showWordsForm = false;
+      showUnifyForm = false;
       await tick();
       emailInputEl?.focus();
       modalService.scrollFocusedInputIntoView(emailInputEl);
@@ -258,13 +332,102 @@
     showWordsForm = !showWordsForm;
     if (showWordsForm) {
       showEmailForm = false;
+      showUnifyForm = false;
       await tick();
       wordsInputEl?.focus();
       modalService.scrollFocusedInputIntoView(wordsInputEl);
     }
   }
 
-  async function redeemAndLink(rawInput) {
+  async function toggleUnifyForm() {
+    unifyError = "";
+    showUnifyForm = !showUnifyForm;
+    if (showUnifyForm) {
+      showEmailForm = false;
+      showWordsForm = false;
+      await tick();
+      unifyInputEl?.focus();
+      modalService.scrollFocusedInputIntoView(unifyInputEl);
+    }
+  }
+
+  async function toggleStampExisting() {
+    errorMessage = "";
+    showStampExisting = !showStampExisting;
+    if (showStampExisting) {
+      await tick();
+      stampPhraseInputEl?.focus();
+      modalService.scrollFocusedInputIntoView(stampPhraseInputEl);
+    }
+  }
+
+  async function handleUnifyPassport() {
+    if (!browser || unifyBusy) return;
+    if (!parsedUnifyPhrase) {
+      unifyError = "Enter all 4 words from your other Passport.";
+      return;
+    }
+
+    const token = getContributorTokenSnapshot();
+    if (!token) {
+      unifyError = "Re-link this Passport first, then unify.";
+      return;
+    }
+
+    unifyBusy = true;
+    unifyError = "";
+    try {
+      const response = await fetch("/api/contributor/rekey", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-ziplist-contributor-token": token,
+        },
+        body: JSON.stringify({ targetPhrase: parsedUnifyPhrase }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.valid || !payload.phrase) {
+        unifyError =
+          payload.error || "Could not unify right now. Try once more.";
+        return;
+      }
+
+      const personalCode = saveStoredSupporterCode(payload.phrase);
+      setContributorStatus(true, payload.token || token);
+      passportCode = personalCode;
+      const term = readContributorTerm(payload.token || undefined);
+      passportExpiry = term.expiry;
+      passportIsLifetime = term.isLifetime;
+      passportStamps =
+        Array.isArray(payload.visaStamps) && payload.visaStamps.length > 0
+          ? payload.visaStamps
+          : readContributorStamps(payload.token || undefined);
+      vaultHash = await getVaultHash(personalCode);
+      await deviceSyncStore.enableSync();
+
+      unifyInput = "";
+      showUnifyForm = false;
+      justSynced = true;
+      showConfetti = true;
+      soundService?.fanfare?.({ force: true });
+      hapticService?.notification?.("success");
+      window.dispatchEvent(
+        new CustomEvent("ziplist:toast", {
+          detail: {
+            message: "Passports unified — lists syncing under one key",
+            type: "success",
+          },
+        }),
+      );
+    } catch (error) {
+      console.error("Failed to unify Passport:", error);
+      unifyError = "Unify paused — check connection and try once more.";
+    } finally {
+      unifyBusy = false;
+    }
+  }
+
+  async function redeemAndLink(rawInput, targetPhrase = "") {
     const extracted = extractPairingInput(rawInput);
     const candidateCode = extracted?.code || rawInput.trim();
     const candidateSyncPhrase = extracted?.phrase || "";
@@ -278,7 +441,10 @@
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ code: candidateCode }),
+      body: JSON.stringify({
+        code: candidateCode,
+        ...(targetPhrase ? { targetPhrase } : {}),
+      }),
     });
     const payload = await response.json().catch(() => ({}));
 
@@ -295,10 +461,13 @@
     setContributorStatus(true, payload.token || null);
     deviceSyncStore.pairWithPhrase(candidateSyncPhrase || "");
     passportCode = personalCode;
-    const term = readContributorTerm();
+    const term = readContributorTerm(payload.token || undefined);
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
-    passportStamps = readContributorStamps();
+    passportStamps =
+      Array.isArray(payload.visaStamps) && payload.visaStamps.length > 0
+        ? payload.visaStamps
+        : readContributorStamps(payload.token || undefined);
     vaultHash = await getVaultHash(personalCode);
     await deviceSyncStore.enableSync();
 
@@ -423,12 +592,24 @@
   async function handleCheckout() {
     if (!browser || isStartingCheckout || $isContributor) return;
 
+    if (showStampExisting && stampPhraseInput.trim() && !parsedStampPhrase) {
+      errorMessage =
+        "Finish entering all 4 words from your existing Passport, or clear the field to mint a new one.";
+      return;
+    }
+
     isStartingCheckout = true;
     errorMessage = "";
 
     try {
       const response = await fetch("/api/contributor/checkout", {
         method: "POST",
+        ...(parsedStampPhrase
+          ? {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ targetPhrase: parsedStampPhrase }),
+            }
+          : {}),
       });
       const payload = await response.json().catch(() => ({}));
 
@@ -450,11 +631,17 @@
   async function handleUnlock() {
     if (!browser || isSubmitting) return;
 
+    if (showRedeemTarget && redeemTargetInput.trim() && !parsedRedeemTarget) {
+      errorMessage =
+        "Enter all 4 words from your existing Passport, or clear that box.";
+      return;
+    }
+
     isSubmitting = true;
     errorMessage = "";
 
     try {
-      const result = await redeemAndLink(code);
+      const result = await redeemAndLink(code, parsedRedeemTarget);
       if (!result.ok) {
         errorMessage = result.error;
         return;
@@ -465,6 +652,8 @@
       hapticService?.notification?.("success");
       view = "pitch";
       code = "";
+      redeemTargetInput = "";
+      showRedeemTarget = false;
 
       window.dispatchEvent(
         new CustomEvent("ziplist:toast", {
@@ -631,14 +820,79 @@
               </form>
             {/if}
 
-            <button
-              type="button"
-              class="min-h-11 w-full rounded-xl border-[1.5px] border-[#1e1714]/25 bg-[#f6efe2] px-4 py-2.5 text-sm font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.99]"
-              aria-expanded={showWordsForm}
-              on:click={toggleWordsForm}
-            >
-              Use a different passkey
-            </button>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                class="min-h-11 w-full rounded-xl border-[1.5px] px-3 py-2 text-xs font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] sm:text-sm {showWordsForm
+                  ? 'border-[#1e1714]/50 bg-[#efe5d2]'
+                  : 'border-[#1e1714]/25 bg-[#f6efe2]'}"
+                aria-expanded={showWordsForm}
+                on:click={toggleWordsForm}
+              >
+                Switch passkey
+              </button>
+              <button
+                type="button"
+                class="min-h-11 w-full rounded-xl border-[1.5px] px-3 py-2 text-xs font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] sm:text-sm {showUnifyForm
+                  ? 'border-[#1e1714]/50 bg-[#efe5d2]'
+                  : 'border-[#1e1714]/25 bg-[#f6efe2]'}"
+                aria-expanded={showUnifyForm}
+                on:click={toggleUnifyForm}
+              >
+                Unify Passport
+              </button>
+            </div>
+
+            {#if showUnifyForm}
+              <form
+                class="mx-auto flex max-w-sm flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 text-left shadow-[3px_3px_0px_#1e1714]"
+                on:submit|preventDefault={handleUnifyPassport}
+              >
+                <label
+                  for="passport-unify-input"
+                  class="text-xs font-black text-[#1e1714]"
+                >
+                  Move ZipList onto another app's 4-word passkey:
+                </label>
+                <p class="text-[11px] font-bold leading-snug text-[#5c514a]">
+                  Enter the 4 words from TalkType or another SoftStack Passport.
+                  Local lists stay safe and re-sync under one shared card.
+                </p>
+                <div class="flex gap-1.5">
+                  <input
+                    id="passport-unify-input"
+                    bind:this={unifyInputEl}
+                    value={unifyInput}
+                    on:input={handleUnifyInput}
+                    type="text"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    spellcheck="false"
+                    placeholder="e.g. umbra-scanner-amplify-cosmos"
+                    maxlength={MAX_PASSPORT_CODE_LENGTH}
+                    class="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:border-[#1e1714] focus:outline-none focus:ring-0 sm:text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={unifyBusy || !parsedUnifyPhrase}
+                    class="min-h-11 rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-3.5 py-2 text-xs font-black text-[#1e1714] shadow-[2px_2px_0px_#1e1714] transition hover:bg-[#ff459b] active:bg-[#e62e84] disabled:opacity-50"
+                  >
+                    {unifyBusy ? "Moving..." : "Unify"}
+                  </button>
+                </div>
+                {#if parsedUnifyPhrase}
+                  <PassportIdentityChip
+                    phrase={parsedUnifyPhrase}
+                    caption="Moves ZipList onto this Passport"
+                  />
+                {/if}
+                {#if unifyError}
+                  <p class="text-xs font-bold text-[#8f3a28]" aria-live="polite">
+                    {unifyError}
+                  </p>
+                {/if}
+              </form>
+            {/if}
 
             {#if showWordsForm}
               <form
@@ -826,6 +1080,49 @@
           >
             {isSubmitting ? "Checking key..." : "Unlock ZipList Passport"}
           </button>
+
+          <div class="pt-1 text-center">
+            <button
+              type="button"
+              class="text-xs font-bold text-[#5c514a] underline decoration-[#1e1714]/25 underline-offset-2 transition hover:text-[#1e1714]"
+              aria-expanded={showRedeemTarget}
+              on:click={() => (showRedeemTarget = !showRedeemTarget)}
+            >
+              {showRedeemTarget
+                ? "Hide existing Passport option"
+                : "Redeeming a gift word onto another app's Passport?"}
+            </button>
+            {#if showRedeemTarget}
+              <div
+                class="mt-2 flex flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 text-left shadow-[2px_2px_0px_#1e1714]"
+              >
+                <label
+                  for="contributor-redeem-target"
+                  class="text-xs font-black text-[#1e1714]"
+                >
+                  Existing 4-word passkey to stamp (optional):
+                </label>
+                <input
+                  id="contributor-redeem-target"
+                  value={redeemTargetInput}
+                  on:input={handleRedeemTargetInput}
+                  type="text"
+                  placeholder="e.g. umbra-scanner-amplify-cosmos"
+                  class="min-h-10 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-sm font-bold text-[#1e1714] focus:outline-none"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  maxlength={MAX_PASSPORT_CODE_LENGTH}
+                />
+                {#if parsedRedeemTarget}
+                  <PassportIdentityChip
+                    phrase={parsedRedeemTarget}
+                    caption="Stamps ZipList onto this Passport"
+                  />
+                {/if}
+              </div>
+            {/if}
+          </div>
         </form>
       {:else}
         <!-- 3. Pitch Manifesto State -->
@@ -887,12 +1184,59 @@
             <span>
               {isStartingCheckout
                 ? "Starting checkout..."
-                : CONTRIBUTOR_COPY.ctaButton}
+                : stampIdentity
+                  ? `Stamp ${stampIdentity.name}`
+                  : CONTRIBUTOR_COPY.ctaButton}
             </span>
           </button>
           <p class="text-center text-xs font-bold text-[#525252]">
             {CONTRIBUTOR_COPY.priceLine}
           </p>
+        </div>
+
+        <div class="space-y-2 text-center">
+          <button
+            type="button"
+            class="text-xs font-extrabold text-[#5c514a] underline decoration-[#1e1714]/30 underline-offset-2 transition hover:text-[#1e1714]"
+            aria-expanded={showStampExisting}
+            on:click={toggleStampExisting}
+          >
+            {showStampExisting
+              ? "Mint a fresh Passport instead"
+              : "Already have a Passport from TalkType or another app?"}
+          </button>
+
+          {#if showStampExisting}
+            <div
+              class="mx-auto flex max-w-sm flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 text-left shadow-[3px_3px_0px_#1e1714]"
+            >
+              <label
+                for="pitch-stamp-existing-input"
+                class="text-xs font-black text-[#1e1714]"
+              >
+                Stamp an existing 4-word passkey:
+              </label>
+              <input
+                id="pitch-stamp-existing-input"
+                bind:this={stampPhraseInputEl}
+                value={stampPhraseInput}
+                on:input={handleStampPhraseInput}
+                type="text"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="e.g. umbra-scanner-amplify-cosmos"
+                maxlength={MAX_PASSPORT_CODE_LENGTH}
+                class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffdf5] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:border-[#1e1714] focus:outline-none sm:text-sm"
+              />
+              {#if parsedStampPhrase}
+                <PassportIdentityChip
+                  phrase={parsedStampPhrase}
+                  caption="ZipList will stamp this Passport"
+                />
+              {/if}
+            </div>
+          {/if}
         </div>
 
         <button

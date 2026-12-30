@@ -10,9 +10,13 @@
   } from "$lib";
   import { Mascot } from "$lib/components/ui";
   import MembershipCard from "$lib/components/ui/MembershipCard.svelte";
+  import PassportIdentityChip from "$lib/components/ui/PassportIdentityChip.svelte";
   import SyncPresence from "$lib/components/ui/SyncPresence.svelte";
   import Confetti from "$lib/components/ui/Confetti.svelte";
-  import { parseFourWordPasskey } from "$lib/softstack-passport/identity.js";
+  import {
+    generateMemberIdentity,
+    parseFourWordPasskey,
+  } from "$lib/softstack-passport/identity.js";
   import { CONTRIBUTOR_COPY } from "$lib/config/pricing.js";
   import {
     getVaultHash,
@@ -50,6 +54,17 @@
   let wordsBusy = false;
   let wordsInputEl;
 
+  let showUnifyForm = false;
+  let unifyInput = "";
+  let unifyError = "";
+  let unifyBusy = false;
+  let unifyInputEl;
+
+  let showStampExisting = false;
+  let stampPhraseInput = "";
+  let stampPhraseInputEl;
+  let stampsFetchSeq = 0;
+
   let showEmailForm = false;
   let emailInput = "";
   let emailError = "";
@@ -85,13 +100,44 @@
   $: parsedPhrase = parseFourWordPasskey(passportCode)?.phrase || "";
   $: hasPasskey = Boolean(parsedPhrase);
   $: isUnlockedView = Boolean($isContributor || passportCode);
+  $: parsedUnifyPhrase = parseFourWordPasskey(unifyInput)?.phrase || "";
+  $: parsedStampPhrase = parseFourWordPasskey(stampPhraseInput)?.phrase || "";
+  $: stampIdentity = parsedStampPhrase
+    ? generateMemberIdentity("", "", { phrase: parsedStampPhrase })
+    : null;
+
+  async function syncRemoteStamps() {
+    if (!browser || !$isContributor) return;
+    const token = getContributorTokenSnapshot();
+    if (!token) return;
+    const seq = ++stampsFetchSeq;
+    try {
+      const res = await fetch("/api/contributor/stamps", {
+        headers: { "x-ziplist-contributor-token": token },
+      });
+      if (!res.ok || seq !== stampsFetchSeq) return;
+      const data = await res.json().catch(() => null);
+      if (
+        seq === stampsFetchSeq &&
+        Array.isArray(data?.stamps) &&
+        data.stamps.length > 0
+      ) {
+        passportStamps = data.stamps;
+      }
+    } catch {
+      // Fail open
+    }
+  }
 
   function syncStoredPassport() {
     if (!browser) return;
-    const term = readContributorTerm();
+    const term = readContributorTerm(payload.token || undefined);
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
-    passportStamps = readContributorStamps();
+    passportStamps =
+      Array.isArray(payload.visaStamps) && payload.visaStamps.length > 0
+        ? payload.visaStamps
+        : readContributorStamps(payload.token || undefined);
     const stored = readStoredSupporterCode();
     passportCode = stored || "";
     const seed = stored || ($isContributor ? "contributor-active" : "");
@@ -138,10 +184,13 @@
     setContributorStatus(true, payload.token || null);
     deviceSyncStore.pairWithPhrase(candidateSyncPhrase || "");
     passportCode = savedCode;
-    const term = readContributorTerm();
+    const term = readContributorTerm(payload.token || undefined);
     passportExpiry = term.expiry;
     passportIsLifetime = term.isLifetime;
-    passportStamps = readContributorStamps();
+    passportStamps =
+      Array.isArray(payload.visaStamps) && payload.visaStamps.length > 0
+        ? payload.visaStamps
+        : readContributorStamps(payload.token || undefined);
     vaultHash = await getVaultHash(savedCode);
     await deviceSyncStore.enableSync();
     window.history.replaceState({}, "", "/passport");
@@ -184,8 +233,86 @@
     showWordsForm = !showWordsForm;
     if (showWordsForm) {
       showEmailForm = false;
+      showUnifyForm = false;
       await tick();
       wordsInputEl?.focus();
+    }
+  }
+
+  async function toggleUnifyForm() {
+    unifyError = "";
+    showUnifyForm = !showUnifyForm;
+    if (showUnifyForm) {
+      showEmailForm = false;
+      showWordsForm = false;
+      await tick();
+      unifyInputEl?.focus();
+    }
+  }
+
+  async function toggleStampExisting() {
+    errorMessage = "";
+    showStampExisting = !showStampExisting;
+    if (showStampExisting) {
+      await tick();
+      stampPhraseInputEl?.focus();
+    }
+  }
+
+  async function handleUnifyPassport() {
+    if (!browser || unifyBusy) return;
+    if (!parsedUnifyPhrase) {
+      unifyError = "Enter all 4 words from your other Passport.";
+      return;
+    }
+
+    const token = getContributorTokenSnapshot();
+    if (!token) {
+      unifyError = "Re-link this Passport first, then unify.";
+      return;
+    }
+
+    unifyBusy = true;
+    unifyError = "";
+    try {
+      const response = await fetch("/api/contributor/rekey", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-ziplist-contributor-token": token,
+        },
+        body: JSON.stringify({ targetPhrase: parsedUnifyPhrase }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.valid || !payload.phrase) {
+        unifyError =
+          payload.error || "Could not unify right now. Try once more.";
+        return;
+      }
+
+      const savedCode = saveStoredSupporterCode(payload.phrase);
+      setContributorStatus(true, payload.token || token);
+      passportCode = savedCode;
+      const term = readContributorTerm(payload.token || undefined);
+      passportExpiry = term.expiry;
+      passportIsLifetime = term.isLifetime;
+      passportStamps =
+        Array.isArray(payload.visaStamps) && payload.visaStamps.length > 0
+          ? payload.visaStamps
+          : readContributorStamps(payload.token || undefined);
+      vaultHash = await getVaultHash(savedCode);
+      await deviceSyncStore.enableSync();
+
+      unifyInput = "";
+      showUnifyForm = false;
+      justSynced = true;
+      showConfetti = true;
+      soundService?.fanfare?.({ force: true });
+      hapticService?.notification?.("success");
+    } catch {
+      unifyError = "Unify paused — check connection and try once more.";
+    } finally {
+      unifyBusy = false;
     }
   }
 
@@ -222,6 +349,7 @@
     showEmailForm = !showEmailForm;
     if (showEmailForm) {
       showWordsForm = false;
+      showUnifyForm = false;
       await tick();
       emailInputEl?.focus();
     }
@@ -279,11 +407,22 @@
 
   async function handleStartCheckout() {
     if (!browser || isStartingCheckout || $isContributor) return;
+    if (showStampExisting && stampPhraseInput.trim() && !parsedStampPhrase) {
+      errorMessage =
+        "Finish entering all 4 words from your existing Passport, or clear the field to mint a new one.";
+      return;
+    }
     isStartingCheckout = true;
     errorMessage = "";
     try {
       const response = await fetch("/api/contributor/checkout", {
         method: "POST",
+        ...(parsedStampPhrase
+          ? {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ targetPhrase: parsedStampPhrase }),
+            }
+          : {}),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.checkoutUrl) {
@@ -366,11 +505,11 @@
     }
 
     syncStoredPassport();
-    if (
-      ($isContributor || passportCode) &&
-      !parseFourWordPasskey(passportCode)?.phrase
-    ) {
-      void hydrateMissingPasskey();
+    if ($isContributor || passportCode) {
+      if (!parseFourWordPasskey(passportCode)?.phrase) {
+        void hydrateMissingPasskey();
+      }
+      void syncRemoteStamps();
     }
     return () =>
       window.removeEventListener(
@@ -592,14 +731,82 @@
             </form>
           {/if}
 
-          <button
-            type="button"
-            class="min-h-11 w-full rounded-xl border-[1.5px] border-[#1e1714]/25 bg-[#f6efe2] px-4 py-2.5 text-sm font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.99]"
-            aria-expanded={showWordsForm}
-            on:click={toggleWordsForm}
-          >
-            Use a different passkey
-          </button>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              class="min-h-11 w-full rounded-xl border-[1.5px] px-3 py-2 text-xs font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] sm:text-sm {showWordsForm
+                ? 'border-[#1e1714]/50 bg-[#efe5d2]'
+                : 'border-[#1e1714]/25 bg-[#f6efe2]'}"
+              aria-expanded={showWordsForm}
+              on:click={toggleWordsForm}
+            >
+              Switch passkey
+            </button>
+            <button
+              type="button"
+              class="min-h-11 w-full rounded-xl border-[1.5px] px-3 py-2 text-xs font-extrabold text-[#1e1714] transition-colors hover:border-[#1e1714]/45 hover:bg-[#efe5d2] active:scale-[0.98] sm:text-sm {showUnifyForm
+                ? 'border-[#1e1714]/50 bg-[#efe5d2]'
+                : 'border-[#1e1714]/25 bg-[#f6efe2]'}"
+              aria-expanded={showUnifyForm}
+              on:click={toggleUnifyForm}
+            >
+              Unify Passport
+            </button>
+          </div>
+
+          {#if showUnifyForm}
+            <form
+              class="flex w-full flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 text-left shadow-[3px_3px_0px_#1e1714]"
+              on:submit|preventDefault={handleUnifyPassport}
+            >
+              <label
+                for="page-passport-unify-input"
+                class="text-xs font-black text-[#1e1714]"
+              >
+                Move ZipList onto another app's 4-word passkey:
+              </label>
+              <p class="text-[11px] font-bold leading-snug text-[#5c514a]">
+                Enter the 4 words from TalkType or another SoftStack Passport.
+                Local lists stay safe and re-sync under one shared card.
+              </p>
+              <div class="flex gap-1.5">
+                <input
+                  id="page-passport-unify-input"
+                  bind:this={unifyInputEl}
+                  value={unifyInput}
+                  on:input={(e) => {
+                    unifyInput = applyPasskeyInputEvent(e);
+                    unifyError = "";
+                  }}
+                  type="text"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  maxlength={MAX_PASSPORT_CODE_LENGTH}
+                  placeholder="e.g. umbra-scanner-amplify-cosmos"
+                  class="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:outline-none sm:text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={unifyBusy || !parsedUnifyPhrase}
+                  class="min-h-11 rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-3.5 py-2 text-xs font-black text-[#1e1714] shadow-[2px_2px_0px_#1e1714] transition hover:bg-[#ff459b] active:bg-[#e62e84] disabled:opacity-50"
+                >
+                  {unifyBusy ? "Moving..." : "Unify"}
+                </button>
+              </div>
+              {#if parsedUnifyPhrase}
+                <PassportIdentityChip
+                  phrase={parsedUnifyPhrase}
+                  caption="Moves ZipList onto this Passport"
+                />
+              {/if}
+              {#if unifyError}
+                <p class="text-xs font-bold text-[#8f3a28]" aria-live="polite">
+                  {unifyError}
+                </p>
+              {/if}
+            </form>
+          {/if}
 
           {#if showWordsForm}
             <form
@@ -782,12 +989,58 @@
             <span>
               {isStartingCheckout
                 ? "Starting checkout..."
-                : CONTRIBUTOR_COPY.ctaButton}
+                : stampIdentity
+                  ? `Stamp ${stampIdentity.name}`
+                  : CONTRIBUTOR_COPY.ctaButton}
             </span>
           </button>
           <p class="text-xs font-bold text-[#525252]">
             {CONTRIBUTOR_COPY.priceLine}
           </p>
+          <button
+            type="button"
+            class="text-xs font-extrabold text-[#5c514a] underline decoration-[#1e1714]/30 underline-offset-2 transition hover:text-[#1e1714]"
+            aria-expanded={showStampExisting}
+            on:click={toggleStampExisting}
+          >
+            {showStampExisting
+              ? "Mint a fresh Passport instead"
+              : "Already have a Passport from TalkType or another app?"}
+          </button>
+          {#if showStampExisting}
+            <div
+              class="flex flex-col gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fffef7] p-3 text-left shadow-[3px_3px_0px_#1e1714]"
+            >
+              <label
+                for="page-stamp-existing-input"
+                class="text-xs font-black text-[#1e1714]"
+              >
+                Stamp an existing 4-word passkey:
+              </label>
+              <input
+                id="page-stamp-existing-input"
+                bind:this={stampPhraseInputEl}
+                value={stampPhraseInput}
+                on:input={(e) => {
+                  stampPhraseInput = applyPasskeyInputEvent(e);
+                  errorMessage = "";
+                }}
+                type="text"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                maxlength={MAX_PASSPORT_CODE_LENGTH}
+                placeholder="e.g. umbra-scanner-amplify-cosmos"
+                class="min-h-11 w-full rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-3 py-2 font-mono text-base font-bold text-[#1e1714] focus:outline-none sm:text-sm"
+              />
+              {#if parsedStampPhrase}
+                <PassportIdentityChip
+                  phrase={parsedStampPhrase}
+                  caption="ZipList will stamp this Passport"
+                />
+              {/if}
+            </div>
+          {/if}
           <p class="pt-1 text-xs font-bold leading-relaxed text-[#525252]">
             Already unlocked? Open <strong>Passport</strong> in the footer on the
             other device for the 4-word passkey or pairing QR.

@@ -9,8 +9,10 @@ import {
   generateLicenseCode,
   generatePasskeyPhrase,
   getLegacyContributorSecret,
+  hashContributorCode,
   verifyContributorTokenWithLegacy,
 } from "$lib/server/contributor/licenseCrypto.js";
+import { grantPassportStamp } from "$lib/server/contributor/stampLedger.js";
 import {
   isContributorCodeValid,
   normalizeContributorCode,
@@ -111,13 +113,18 @@ export async function POST(event) {
           );
         }
         if (upgraded && !upgraded.forbidden) {
+          const visaStamps = await grantPassportStamp({
+            codeHash: upgraded.code ? hashContributorCode(upgraded.code) : "",
+            app: "ziplist",
+          });
           return json(
             {
               valid: true,
-              token: issueTokenForLicense(upgraded.license),
+              token: issueTokenForLicense(upgraded.license, { visaStamps }),
               license: upgraded.license,
               code: upgraded.code,
               phrase: upgraded.phrase,
+              visaStamps,
               migrated: Boolean(upgraded.migrated),
             },
             { headers: NO_STORE_HEADERS },
@@ -168,20 +175,27 @@ export async function POST(event) {
     const license = await redeemLicenseByPasskey(rawCode);
     if (license) {
       await clearPasskeyFailures(rawCode);
-      const canonicalPhrase = license.checkoutId
-        ? generatePasskeyPhrase(license.checkoutId)
-        : generatePasskeyPhrase(rawCode);
-      const canonicalCode = license.checkoutId
-        ? generateLicenseCode(license.checkoutId)
-        : generateLicenseCode(canonicalPhrase);
+      const parsedInput = parseFourWordPasskey(rawCode);
+      const canonicalPhrase =
+        license.customPhrase && parsedInput
+          ? parsedInput.phrase
+          : license.checkoutId
+            ? generatePasskeyPhrase(license.checkoutId)
+            : generatePasskeyPhrase(rawCode);
+      const canonicalCode = generateLicenseCode(canonicalPhrase);
+      const visaStamps = await grantPassportStamp({
+        codeHash: hashContributorCode(canonicalCode),
+        app: "ziplist",
+      });
 
       return json(
         {
           valid: true,
-          token: issueTokenForLicense(license),
+          token: issueTokenForLicense(license, { visaStamps }),
           license,
           code: canonicalCode,
           phrase: canonicalPhrase,
+          visaStamps,
         },
         { headers: NO_STORE_HEADERS },
       );
@@ -237,19 +251,41 @@ export async function POST(event) {
     }
 
     // Shared unlock words mint a personal license per redemption so devices
-    // don't land in one shared sync room.
-    const voucher = await createVoucherLicense();
+    // don't land in one shared sync room. Optionally binds to an existing
+    // cross-app 4-word passkey when `targetPhrase` is provided.
+    const rawTargetPhrase =
+      typeof body?.targetPhrase === "string" ? body.targetPhrase.trim() : "";
+    const voucher = await createVoucherLicense({
+      targetPhrase: rawTargetPhrase,
+    });
+    const visaStamps = await grantPassportStamp({
+      codeHash: voucher.codeHash || hashContributorCode(voucher.code),
+      app: "ziplist",
+    });
     return json(
       {
         valid: true,
-        token: issueTokenForLicense(voucher.license),
+        token: issueTokenForLicense(voucher.license, { visaStamps }),
         license: voucher.license,
         code: voucher.code,
         phrase: voucher.phrase,
+        visaStamps,
       },
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
+    if (error?.code === "INVALID_TARGET_PHRASE") {
+      return json(
+        { valid: false, code: error.code, error: error.message },
+        { status: 400 },
+      );
+    }
+    if (error?.code === "PASSPORT_CONFLICT") {
+      return json(
+        { valid: false, code: error.code, error: error.message },
+        { status: 409 },
+      );
+    }
     if (error?.code === "VOUCHER_LIMIT") {
       return json(
         { valid: false, code: error.code, error: error.message },
