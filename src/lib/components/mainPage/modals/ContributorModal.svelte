@@ -151,16 +151,6 @@
     passportStamps = readContributorStamps();
     const storedCode = readStoredSupporterCode();
     passportCode = storedCode || "";
-    const seed = storedCode || ($isContributor ? "contributor-active" : "");
-    if (seed) {
-      getVaultHash(seed)
-        .then((h) => {
-          vaultHash = h;
-        })
-        .catch(() => {});
-    } else {
-      vaultHash = "";
-    }
   }
 
   async function hydrateMissingPasskey() {
@@ -204,6 +194,9 @@
         Array.isArray(data?.stamps) &&
         data.stamps.length > 0
       ) {
+        if (typeof data.token === "string" && data.token) {
+          setContributorStatus(true, data.token);
+        }
         passportStamps = data.stamps;
       }
     } catch {
@@ -955,7 +948,7 @@
                 >
                   4-word passkey from another device:
                 </label>
-                <div class="flex gap-1.5">
+                <div class="flex flex-col gap-1.5 sm:flex-row">
                   <input
                     id="passport-words-input"
                     bind:this={wordsInputEl}
@@ -998,7 +991,7 @@
               >
                 4-word passkey:
               </label>
-              <div class="flex gap-1.5">
+              <div class="flex flex-col gap-1.5 sm:flex-row">
                 <input
                   id="passport-words-input"
                   bind:this={wordsInputEl}

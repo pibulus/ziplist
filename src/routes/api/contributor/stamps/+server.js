@@ -1,9 +1,14 @@
 import { json } from "@sveltejs/kit";
 import { enforceRateLimit } from "$lib/server/rateLimiter.js";
-import { verifyContributorToken } from "$lib/server/contributor/licenseCrypto.js";
+import {
+  generateLicenseCode,
+  hashContributorCode,
+  verifyContributorToken,
+} from "$lib/server/contributor/licenseCrypto.js";
 import {
   findLicenseWithHashesById,
   isLicenseExpired,
+  issueTokenForLicense,
 } from "$lib/server/contributor/licenseStore.js";
 import { readPassportStamps } from "$lib/server/contributor/stampLedger.js";
 
@@ -39,10 +44,27 @@ export async function GET(event) {
     return json({ stamps: [] }, { status: 401, headers: NO_STORE_HEADERS });
   }
 
+  const canonicalCodeHash =
+    !owned.customPhrase && owned.checkoutId
+      ? hashContributorCode(generateLicenseCode(owned.checkoutId))
+      : owned.codeHash;
   const stamps = await readPassportStamps({
-    codeHash: owned.codeHash,
+    codeHash: canonicalCodeHash,
     app: "ziplist",
   });
 
-  return json({ stamps }, { headers: NO_STORE_HEADERS });
+  const existingVisaStamps = Array.isArray(claims.visaStamps)
+    ? claims.visaStamps
+    : [];
+  const stampsChanged =
+    stamps.length !== existingVisaStamps.length ||
+    stamps.some((s, i) => s !== existingVisaStamps[i]);
+  const token = stampsChanged
+    ? issueTokenForLicense(owned, { visaStamps: stamps })
+    : undefined;
+
+  return json(
+    token ? { stamps, token } : { stamps },
+    { headers: NO_STORE_HEADERS },
+  );
 }

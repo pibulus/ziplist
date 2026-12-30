@@ -382,4 +382,51 @@ function makeEvent(urlPath, method, body, headers = {}) {
   assert.equal(rekeyReuse.status, 409);
 }
 
+// 8. Backroom pass regressions: fixed-term exp preservation, empty VOUCHER_LIMIT, /stamps JWT refresh
+{
+  const tenDaysMs = Date.now() + 10 * 86_400_000;
+  const fixedLicense = {
+    id: "fixed_term_zl_01",
+    tier: "contributor",
+    source: "square",
+    lifetime: false,
+    expiresAt: new Date(tenDaysMs).toISOString(),
+  };
+  const fixedTok = issueTokenForLicense(fixedLicense);
+  const fixedClaims = verifyContributorToken(fixedTok);
+  assert.equal(fixedClaims.exp, Math.ceil(tenDaysMs / 1000));
+
+  // Empty CONTRIBUTOR_VOUCHER_LIMIT must fall back to default (25), never coerce Number("") -> 0
+  const prevLimit = process.env.CONTRIBUTOR_VOUCHER_LIMIT;
+  process.env.CONTRIBUTOR_VOUCHER_LIMIT = "   ";
+  try {
+    const emptyEnvVoucher = await redeemPost(
+      makeEvent("/api/contributor/redeem", "POST", { code: "ZIPPER" }),
+    );
+    assert.equal(emptyEnvVoucher.status, 200);
+    const evPayload = await emptyEnvVoucher.json();
+
+    // Token missing visaStamps triggers refreshed token from /api/contributor/stamps
+    const legacyShapeToken = issueContributorToken({
+      sub: evPayload.license.id,
+      tier: "contributor",
+      stamps: ["ziplist"],
+    });
+    const refreshRes = await stampsGet(
+      makeEvent("/api/contributor/stamps", "GET", undefined, {
+        "x-ziplist-contributor-token": legacyShapeToken,
+      }),
+    );
+    assert.equal(refreshRes.status, 200);
+    const refreshPayload = await refreshRes.json();
+    assert.deepEqual(refreshPayload.stamps, ["ziplist"]);
+    assert.equal(typeof refreshPayload.token, "string");
+    assert.deepEqual(verifyContributorToken(refreshPayload.token).visaStamps, [
+      "ziplist",
+    ]);
+  } finally {
+    process.env.CONTRIBUTOR_VOUCHER_LIMIT = prevLimit;
+  }
+}
+
 console.log("✓ ZipList unify, targetPhrase checkout/voucher & stamp ledger tests passed");

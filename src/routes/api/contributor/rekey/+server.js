@@ -74,16 +74,11 @@ export async function POST(event) {
       targetPhrase: parsed.phrase,
     });
 
-    const existingStamps = Array.isArray(claims.visaStamps)
-      ? claims.visaStamps
-      : Array.isArray(claims.stamps)
-        ? claims.stamps
-        : [];
     const visaStamps = await movePassportStamp({
       fromCodeHash: result.oldCodeHash,
       toCodeHash: result.newCodeHash,
       app: "ziplist",
-      fallbackStamps: existingStamps,
+      fallbackStamps: ["ziplist"],
     });
 
     return json(
@@ -99,12 +94,6 @@ export async function POST(event) {
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
-    if (error?.code === "INVALID_TARGET_PHRASE") {
-      return json(
-        { valid: false, code: error.code, error: error.message },
-        { status: 400, headers: NO_STORE_HEADERS },
-      );
-    }
     if (error?.code === "PASSPORT_CONFLICT") {
       return json(
         { valid: false, code: error.code, error: error.message },

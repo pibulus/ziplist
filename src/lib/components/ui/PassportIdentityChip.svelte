@@ -61,7 +61,7 @@
         {identity.name}
       </p>
       <p
-        class="truncate text-[11px] font-bold"
+        class="text-[11px] font-bold leading-snug"
         style:color={skin.palette.inkSoft || skin.palette.ink}
       >
         {caption}

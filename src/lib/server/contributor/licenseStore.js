@@ -881,6 +881,9 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
 export function issueTokenForLicense(license, { visaStamps } = {}) {
   const lifetime = isLifetimeLicense(license);
   const resolvedVisaStamps = normalizeStamps(visaStamps, "ziplist");
+  const expMs =
+    !lifetime && license?.expiresAt ? Date.parse(license.expiresAt) : NaN;
+  const expSec = Number.isFinite(expMs) ? Math.ceil(expMs / 1000) : undefined;
   return issueContributorToken({
     sub: license.id,
     stamps: ["ziplist"],
@@ -888,7 +891,11 @@ export function issueTokenForLicense(license, { visaStamps } = {}) {
     app: "ziplist",
     tier: license.tier || "contributor",
     source: license.source || "license",
-    ...(lifetime ? { lifetime: true, exp: null } : {}),
+    ...(lifetime
+      ? { lifetime: true, exp: null }
+      : expSec !== undefined
+        ? { exp: expSec }
+        : {}),
   });
 }
 
@@ -897,8 +904,9 @@ export function issueTokenForLicense(license, { visaStamps } = {}) {
 // if we derived a deterministic license from the word. Each redeem mints a
 // personal license up to CONTRIBUTOR_VOUCHER_LIMIT (default 25).
 async function claimVoucherSlot() {
-  const raw = Number(env.CONTRIBUTOR_VOUCHER_LIMIT);
-  const max = Number.isFinite(raw) && raw >= 0 ? raw : 25;
+  const rawStr = String(env.CONTRIBUTOR_VOUCHER_LIMIT ?? "").trim();
+  const raw = rawStr ? Number(rawStr) : NaN;
+  const max = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 25;
   return mutateWithCas(storage, VOUCHER_MINTS_KEY, async (data) => {
     const count = data?.count || 0;
     if (count >= max) {

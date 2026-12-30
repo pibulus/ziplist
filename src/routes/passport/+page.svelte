@@ -40,7 +40,7 @@
   const MAX_PASSPORT_CODE_LENGTH = 160;
   const AVATAR_KEY = "ziplist_passport_custom_avatar_v1";
 
-  let status = "checking"; // "checking" | "manual" | "importing" | "ready"
+  let isImporting = false;
   let passportCode = "";
   let vaultHash = "";
   let manualCode = "";
@@ -129,6 +129,9 @@
         Array.isArray(data?.stamps) &&
         data.stamps.length > 0
       ) {
+        if (typeof data.token === "string" && data.token) {
+          setContributorStatus(true, data.token);
+        }
         passportStamps = data.stamps;
       }
     } catch {
@@ -149,10 +152,8 @@
       void getVaultHash(seed).then((h) => {
         vaultHash = h;
       });
-      status = "ready";
     } else {
       vaultHash = "";
-      status = "manual";
     }
   }
 
@@ -206,29 +207,27 @@
     const trimmed = nextInput.trim();
     if (!trimmed) {
       errorMessage = "Enter a 4-word passkey.";
-      status = "manual";
       return;
     }
 
-    status = "importing";
+    isImporting = true;
     try {
       const result = await redeemAndLink(trimmed);
       if (!result.ok) {
-        status = passportCode ? "ready" : "manual";
         errorMessage = result.error;
         return;
       }
 
       manualCode = "";
-      status = "ready";
       justSynced = true;
       showConfetti = true;
       soundService?.fanfare?.({ force: true });
       hapticService?.notification?.("success");
     } catch (error) {
       console.error("Passport import failed:", error);
-      status = passportCode ? "ready" : "manual";
       errorMessage = "Check the connection and try once more.";
+    } finally {
+      isImporting = false;
     }
   }
 
@@ -476,7 +475,6 @@
     passportStamps = [];
     confirmingDisconnect = false;
     justSynced = false;
-    status = "manual";
     soundService?.select?.();
   }
 
@@ -859,7 +857,7 @@
               >
                 4-word passkey from another device:
               </label>
-              <div class="flex gap-1.5">
+              <div class="flex flex-col gap-1.5 sm:flex-row">
                 <input
                   id="page-passport-words-input"
                   bind:this={wordsInputEl}
@@ -902,7 +900,7 @@
             >
               4-word passkey:
             </label>
-            <div class="flex gap-1.5">
+            <div class="flex flex-col gap-1.5 sm:flex-row">
               <input
                 id="page-passport-words-input"
                 bind:this={wordsInputEl}
@@ -1010,9 +1008,9 @@
           <button
             type="submit"
             class="min-h-12 w-full rounded-xl border-2 border-[#1e1714] bg-[#ff5ca8] px-4 py-3 text-sm font-black text-[#1e1714] shadow-[3px_3px_0px_#1e1714] transition-all hover:-translate-y-0.5 hover:bg-[#ff459b] hover:shadow-[4px_4px_0px_#1e1714] active:translate-y-0.5 active:bg-[#e62e84] active:shadow-[1px_1px_0px_#1e1714] disabled:opacity-60"
-            disabled={status === "importing" || !manualCode.trim()}
+            disabled={isImporting || !manualCode.trim()}
           >
-            {status === "importing" ? "Linking device..." : "Link This Device"}
+            {isImporting ? "Linking device..." : "Link This Device"}
           </button>
         </form>
 

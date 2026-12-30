@@ -173,8 +173,6 @@ export function readContributorStamps(token = getContributorTokenSnapshot()) {
 }
 
 export function setContributorStatus(isUnlocked, token = null) {
-  contributor.set(isUnlocked ? "true" : "false");
-
   if (token) {
     contributorToken.set(token);
     if (browser) {
@@ -198,6 +196,8 @@ export function setContributorStatus(isUnlocked, token = null) {
       localStorage.removeItem(CONSTANTS.STORAGE_KEYS.CONTRIBUTOR_EXPIRES);
     }
   }
+
+  contributor.set(isUnlocked ? "true" : "false");
 }
 
 export function getContributorSnapshot() {

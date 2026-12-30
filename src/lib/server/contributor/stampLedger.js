@@ -55,27 +55,14 @@ async function callLedger({
   secret,
   baseUrl,
   fetchImpl = fetch,
-  timeoutMs = LEDGER_TIMEOUT_MS,
 }) {
   const resolvedBase = resolveLedgerBaseUrl(baseUrl);
-  if (!resolvedBase) return null;
-
-  let signingSecret = secret;
-  if (!signingSecret) {
-    try {
-      signingSecret = getContributorSecret();
-    } catch {
-      return null;
-    }
-  }
-  if (!signingSecret || signingSecret.length < 32) return null;
+  if (!resolvedBase || !secret || secret.length < 32) return null;
 
   const rawBody = body !== undefined ? JSON.stringify(body) : "";
   const ts = String(Date.now());
-  const sig = signRequest(signingSecret, method, pathname, ts, rawBody);
+  const sig = signRequest(secret, method, pathname, ts, rawBody);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetchImpl(`${resolvedBase}${pathname}`, {
       method,
@@ -85,15 +72,16 @@ async function callLedger({
         ...(rawBody ? { "Content-Type": "application/json" } : {}),
       },
       ...(rawBody ? { body: rawBody } : {}),
-      signal: controller.signal,
+      signal: AbortSignal.timeout(LEDGER_TIMEOUT_MS),
     });
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
+    if (data?.revokeOk === false) {
+      console.warn("[StampLedger] Destination stamp moved but source revoke did not confirm.");
+    }
     return Array.isArray(data?.stamps) ? data.stamps : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

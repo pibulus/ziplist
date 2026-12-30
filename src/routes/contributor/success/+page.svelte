@@ -35,7 +35,9 @@
   // up after several consecutive failures. 403/404 are definitive and stay
   // immediate.
   let failedPolls = 0;
+  let totalPolls = 0;
   const MAX_TRANSIENT_FAILURES = 4;
+  const MAX_TOTAL_POLLS = 40;
 
   $: identity = generateMemberIdentity(vaultHash, contributorCode, {
     phrase: contributorPhrase,
@@ -58,6 +60,7 @@
       return;
     }
 
+    totalPolls += 1;
     try {
       const response = await fetch(
         `/api/contributor/checkout/${encodeURIComponent(checkoutId)}`,
@@ -70,7 +73,11 @@
       const payload = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        if (response.status === 403 || response.status === 404) {
+        if (
+          response.status === 403 ||
+          response.status === 404 ||
+          response.status === 409
+        ) {
           status = "error";
           message = payload.error || "Checkout status needs one more try.";
           return;
@@ -88,6 +95,12 @@
       failedPolls = 0;
 
       if (payload.status !== "paid") {
+        if (totalPolls >= MAX_TOTAL_POLLS) {
+          status = "error";
+          message =
+            "Payment is taking longer than usual. Refresh this page in a minute or check your email receipt.";
+          return;
+        }
         status = "pending";
         message =
           "Payment is being confirmed. This usually takes a few seconds.";

@@ -1,10 +1,10 @@
-import crypto from "node:crypto";
 import { json } from "@sveltejs/kit";
 import { enforceRateLimit } from "$lib/server/rateLimiter.js";
 import { getCheckoutById } from "$lib/server/payments/paymentStore.js";
 import {
   hashContributorCode,
   hashSensitiveValue,
+  timingSafeHexEqual,
 } from "$lib/server/contributor/licenseCrypto.js";
 import {
   createLicenseForCheckout,
@@ -13,13 +13,6 @@ import {
 import { grantPassportStamp } from "$lib/server/contributor/stampLedger.js";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
-
-function timingSafeHexEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
-    return false;
-  }
-  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-}
 
 export async function GET(event) {
   const rateResponse = await enforceRateLimit(event);
@@ -78,6 +71,16 @@ export async function GET(event) {
       { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
+    if (error?.code === "PASSPORT_CONFLICT") {
+      return json(
+        {
+          status: "conflict",
+          code: error.code,
+          error: error.message,
+        },
+        { status: 409, headers: NO_STORE_HEADERS },
+      );
+    }
     console.error(
       "[ContributorCheckout] Paid checkout but license issue failed:",
       checkoutId,
