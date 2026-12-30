@@ -1,6 +1,9 @@
 import { json } from "@sveltejs/kit";
 import { enforceRateLimit } from "$lib/server/rateLimiter.js";
-import { getCheckoutById } from "$lib/server/payments/paymentStore.js";
+import {
+  getCheckoutById,
+  isCheckoutClaimExpired,
+} from "$lib/server/payments/paymentStore.js";
 import {
   hashContributorCode,
   hashSensitiveValue,
@@ -13,22 +16,37 @@ import {
 import { grantPassportStamp } from "$lib/server/contributor/stampLedger.js";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+// Dedicated claim bucket sized for the 2.5s success-page poll loop + refresh
+// so paying buyers never collide with the shared global rate limiter.
+const CLAIM_RATE_WINDOW_MS = 60_000;
+const CLAIM_RATE_LIMIT = 120;
 
 export async function GET(event) {
-  const rateResponse = await enforceRateLimit(event);
+  const rateResponse = await enforceRateLimit(event, {
+    bucket: "contributor-claim",
+    windowMs: CLAIM_RATE_WINDOW_MS,
+    max: CLAIM_RATE_LIMIT,
+  });
   if (rateResponse) return rateResponse;
 
   const checkoutId = event.params.checkoutId;
-  const claimToken =
-    event.request.headers.get("x-claim-token") ||
-    event.url.searchParams.get("claim_token") ||
-    "";
+  const claimToken = event.request.headers.get("x-claim-token") || "";
   const checkout = await getCheckoutById(checkoutId);
 
   if (!checkout) {
     return json(
       { error: "Open ZipList and start Passport checkout again." },
       { status: 404, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  if (isCheckoutClaimExpired(checkout)) {
+    return json(
+      {
+        error:
+          "This checkout link expired. Start checkout again or check your email receipt.",
+      },
+      { status: 410, headers: NO_STORE_HEADERS },
     );
   }
 

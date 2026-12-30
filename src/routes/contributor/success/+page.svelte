@@ -76,7 +76,8 @@
         if (
           response.status === 403 ||
           response.status === 404 ||
-          response.status === 409
+          response.status === 409 ||
+          response.status === 410
         ) {
           status = "error";
           message = payload.error || "Checkout status needs one more try.";

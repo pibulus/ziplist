@@ -81,57 +81,66 @@ export async function POST(event) {
 
   const paidCheckout = await markCheckoutPaidById(checkout.id, payment);
   if (paidCheckout) {
-    // Never let a license-creation failure surface as a 500 to Square: the
-    // payment is already recorded as paid, so a thrown error here just causes
-    // Square to retry forever while the customer silently has no license.
-    // Log loudly instead so a paid-but-no-license checkout can be recovered.
+    // License creation is idempotent: return 500 on transient storage failures
+    // so Square retries instead of silently stranding a paid buyer. Only
+    // non-retryable PASSPORT_CONFLICT and best-effort stamp/email steps return 200.
+    let minted;
     try {
-      const { license, code, phrase, codeHash } =
-        await createLicenseForCheckout(paidCheckout);
-      const resolvedHash = codeHash || (code ? hashContributorCode(code) : "");
-      if (resolvedHash) {
-        await grantPassportStamp({
-          codeHash: resolvedHash,
-          app: "ziplist",
-        }).catch(() => {});
-      }
-      if (
-        payment.buyer_email_address &&
-        code &&
-        !paidCheckout.codeEmailSentAt
-      ) {
-        const appUrl = env.PUBLIC_APP_URL?.trim() || "https://ziplist.app";
-        try {
-          const result = await sendContributorPassportEmail({
-            to: payment.buyer_email_address,
-            code,
-            phrase,
-            appUrl,
-            expiresAt: license?.expiresAt || "",
-            lifetime: Boolean(
-              license?.lifetime || license?.source === "voucher",
-            ),
-            idempotencyKey: `ziplist-passport/${paidCheckout.id}`,
-          });
-          if (result.sent) await markCheckoutEmailSent(paidCheckout.id);
-          else
-            console.warn(
-              "[SquareWebhook] Passport email not accepted for checkout",
-              paidCheckout.id,
-            );
-        } catch (emailErr) {
-          console.error(
-            "[SquareWebhook] Failed to send contributor passport email:",
-            emailErr,
-          );
-        }
-      }
+      minted = await createLicenseForCheckout(paidCheckout);
     } catch (error) {
+      if (error?.code === "PASSPORT_CONFLICT") {
+        console.error(
+          "[SquareWebhook] Paid checkout hit non-retryable PASSPORT_CONFLICT:",
+          paidCheckout.id,
+          error,
+        );
+        return json({ received: true });
+      }
       console.error(
-        "[SquareWebhook] Paid checkout but license creation failed:",
+        "[SquareWebhook] Paid checkout but license creation failed (will retry):",
         paidCheckout.id,
         error,
       );
+      return json(
+        { error: "Payment processing failed. Retry expected." },
+        { status: 500 },
+      );
+    }
+
+    const { license, code, phrase, codeHash } = minted;
+    const resolvedHash = codeHash || (code ? hashContributorCode(code) : "");
+    if (resolvedHash) {
+      await grantPassportStamp({
+        codeHash: resolvedHash,
+        app: "ziplist",
+      }).catch(() => {});
+    }
+    if (payment.buyer_email_address && code && !paidCheckout.codeEmailSentAt) {
+      const appUrl = env.PUBLIC_APP_URL?.trim() || "https://ziplist.app";
+      try {
+        const result = await sendContributorPassportEmail({
+          to: payment.buyer_email_address,
+          code,
+          phrase,
+          appUrl,
+          expiresAt: license?.expiresAt || "",
+          lifetime: Boolean(
+            license?.lifetime || license?.source === "voucher",
+          ),
+          idempotencyKey: `ziplist-passport/${paidCheckout.id}`,
+        });
+        if (result.sent) await markCheckoutEmailSent(paidCheckout.id);
+        else
+          console.warn(
+            "[SquareWebhook] Passport email not accepted for checkout",
+            paidCheckout.id,
+          );
+      } catch (emailErr) {
+        console.error(
+          "[SquareWebhook] Failed to send contributor passport email:",
+          emailErr,
+        );
+      }
     }
   }
 

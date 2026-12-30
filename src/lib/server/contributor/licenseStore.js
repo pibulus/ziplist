@@ -204,11 +204,13 @@ export async function findLicenseWithHashesById(id) {
  * Returns true if a 4-word passkey was retired via rekey so it cannot be
  * re-bound on checkout, voucher redemption, or another rekey.
  */
-export async function isRetiredPasskey(phrase) {
+export async function isRetiredPasskey(phrase, { allowLicenseId = "" } = {}) {
   const parsed = parseFourWordPasskey(phrase);
   if (!parsed) return false;
   const ref = await storage.get(passkeyKey(hashPasskeyPhrase(parsed.phrase)));
-  return Boolean(ref?.retired);
+  if (!ref?.retired) return false;
+  if (allowLicenseId && ref.retiredById === allowLicenseId) return false;
+  return true;
 }
 
 export async function findLicenseByCode(
@@ -753,7 +755,7 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
     throw error;
   }
 
-  if (await isRetiredPasskey(parsed.phrase)) {
+  if (await isRetiredPasskey(parsed.phrase, { allowLicenseId: licenseId })) {
     const error = new Error(
       "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
     );
@@ -872,6 +874,7 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
     await storage.set(passkeyKey(oldPhraseHashToRetire), {
       retired: true,
       codeHash: null,
+      retiredById: licenseId,
     });
   }
 

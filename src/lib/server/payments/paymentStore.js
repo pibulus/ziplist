@@ -4,6 +4,19 @@ import { mutateWithCas } from "../storage/storeLock.js";
 
 const STORE_KEY = "contributor-checkouts";
 const UNPAID_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const CLAIM_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
+
+function toMillis(value) {
+  const millis = Date.parse(value || "");
+  return Number.isFinite(millis) ? millis : null;
+}
+
+export function isCheckoutClaimExpired(checkout, now = Date.now()) {
+  const explicit = toMillis(checkout?.claimExpiresAt);
+  if (explicit !== null) return now > explicit;
+  const created = toMillis(checkout?.createdAt);
+  return created !== null ? now > created + CLAIM_TOKEN_TTL_MS : false;
+}
 
 function normalizeStore(data) {
   return {
@@ -40,10 +53,16 @@ export async function saveCheckout(checkout) {
         updatedAt: new Date().toISOString(),
       };
     } else {
+      const now = Date.now();
       store.checkouts.push({
         ...checkout,
-        createdAt: checkout.createdAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: checkout.createdAt || new Date(now).toISOString(),
+        claimExpiresAt:
+          checkout.claimExpiresAt ||
+          (checkout.claimTokenHash
+            ? new Date(now + CLAIM_TOKEN_TTL_MS).toISOString()
+            : null),
+        updatedAt: new Date(now).toISOString(),
       });
     }
 

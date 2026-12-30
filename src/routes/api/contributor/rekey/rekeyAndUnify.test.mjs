@@ -57,16 +57,23 @@ register(
 const { POST: rekeyPost } = await import("./+server.js");
 const { GET: stampsGet } = await import("../stamps/+server.js");
 const { POST: redeemPost } = await import("../redeem/+server.js");
+const { GET: checkoutClaimGet } = await import(
+  "../checkout/[checkoutId]/+server.js"
+);
 const {
   generateLicenseCode,
   hashContributorCode,
   hashPasskeyPhrase,
+  hashSensitiveValue,
   issueContributorToken,
   openCheckoutPhrase,
   sealCheckoutPhrase,
   timingSafeHexEqual,
   verifyContributorToken,
 } = await import("../../../../lib/server/contributor/licenseCrypto.js");
+const { saveCheckout } = await import(
+  "../../../../lib/server/payments/paymentStore.js"
+);
 const {
   createLicenseForCheckout,
   findLicenseWithHashesById,
@@ -427,6 +434,95 @@ function makeEvent(urlPath, method, body, headers = {}) {
   } finally {
     process.env.CONTRIBUTOR_VOUCHER_LIMIT = prevLimit;
   }
+}
+
+// 9. Fresh-eyes OC audit regressions: own-license unify-back + claim TTL & header-only enforcement
+{
+  const minted = await createLicenseForCheckout({
+    id: "oc_unify_back_zl_01",
+    codeHash: hashContributorCode(generateLicenseCode("oc_unify_back_zl_01")),
+    provider: "square",
+  });
+  const origPhrase = minted.phrase;
+  const tok1 = issueTokenForLicense(minted.license);
+  const tempPhrase = "coral-falcon-hums-brightly";
+
+  const m1 = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: tempPhrase },
+      { "x-ziplist-contributor-token": tok1 },
+    ),
+  );
+  assert.equal(m1.status, 200);
+  const m1Payload = await m1.json();
+
+  // Same owner can unify back to their own retired passkey
+  const mBack = await rekeyPost(
+    makeEvent(
+      "/api/contributor/rekey",
+      "POST",
+      { targetPhrase: origPhrase },
+      { "x-ziplist-contributor-token": m1Payload.token },
+    ),
+  );
+  assert.equal(mBack.status, 200);
+  assert.ok(await redeemLicenseByPasskey(origPhrase));
+  assert.equal(await redeemLicenseByPasskey(tempPhrase), null);
+
+  // Claim endpoint rejects ?claim_token= query fallback (403) and expired claims (410)
+  const validClaim = "secret-claim-token-value-123456";
+  await saveCheckout({
+    id: "claim_header_only_01",
+    status: "pending",
+    claimTokenHash: hashSensitiveValue(validClaim),
+    codeHash: hashContributorCode(generateLicenseCode("claim_header_only_01")),
+  });
+  const queryRes = await checkoutClaimGet({
+    params: { checkoutId: "claim_header_only_01" },
+    url: new URL(
+      `https://ziplist.app/api/contributor/checkout/claim_header_only_01?claim_token=${validClaim}`,
+    ),
+    request: new Request(
+      `https://ziplist.app/api/contributor/checkout/claim_header_only_01?claim_token=${validClaim}`,
+    ),
+    getClientAddress: () => "10.9.0.1",
+  });
+  assert.equal(queryRes.status, 403);
+
+  const headerRes = await checkoutClaimGet({
+    params: { checkoutId: "claim_header_only_01" },
+    url: new URL(
+      "https://ziplist.app/api/contributor/checkout/claim_header_only_01",
+    ),
+    request: new Request(
+      "https://ziplist.app/api/contributor/checkout/claim_header_only_01",
+      { headers: { "x-claim-token": validClaim } },
+    ),
+    getClientAddress: () => "10.9.0.2",
+  });
+  assert.equal(headerRes.status, 200);
+
+  await saveCheckout({
+    id: "claim_expired_02",
+    status: "paid",
+    claimTokenHash: hashSensitiveValue(validClaim),
+    claimExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+    codeHash: hashContributorCode(generateLicenseCode("claim_expired_02")),
+  });
+  const expiredRes = await checkoutClaimGet({
+    params: { checkoutId: "claim_expired_02" },
+    url: new URL(
+      "https://ziplist.app/api/contributor/checkout/claim_expired_02",
+    ),
+    request: new Request(
+      "https://ziplist.app/api/contributor/checkout/claim_expired_02",
+      { headers: { "x-claim-token": validClaim } },
+    ),
+    getClientAddress: () => "10.9.0.3",
+  });
+  assert.equal(expiredRes.status, 410);
 }
 
 console.log("✓ ZipList unify, targetPhrase checkout/voucher & stamp ledger tests passed");
