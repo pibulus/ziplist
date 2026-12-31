@@ -269,6 +269,16 @@
             rel="noopener noreferrer"
             class="underline underline-offset-2">Terms</a
           >
+          ·
+          <a
+            href="https://drop.madebypablo.app"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-drop-trigger
+            data-topic="note"
+            data-prompt="ZipList quirks, receipt hiccups, or quick notes."
+            class="underline underline-offset-2">Note</a
+          >
         </p>
       </div>
     </div>
