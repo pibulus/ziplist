@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.3 — Live share passwords out of URLs (2027-01-02)
+
+- Live share links carry the passcode in the URL fragment (`#pwd=`) instead of
+  `?pwd=` (fragments never reach server/CDN logs or Referer headers); `/live`
+  reads fragment or legacy query and strips the passcode from the address bar
+  with `history.replaceState`; `/j/<phrase>` forwards the fragment.
+- Room creation sends the password in the JSON body to the Cloudflare Worker
+  instead of the query string (Worker accepts both for compatibility; deployed
+  first).
+
+## 1.0.2 — Headless-audit follow-ups (2027-01-02)
+
+- Recovery mode now has a visible banner with Download backup (raw JSON) and
+  Reset actions; a corrupt snapshot falls back to the legacy lists key when
+  valid instead of giving up.
+- `responseParser` no longer misreads prose starting with `[` as structured
+  JSON; new behavioural `scripts/check-response-parser.mjs` suite.
+- Gemini prompt cap raised 12k → 16k for paste-split headroom; Worker rejects
+  oversized POST on `Content-Length` before buffering; completed-take `addItems`
+  writes immediately again.
+
 ## 1.0.1 — Post-audit hardening (2027-01-02)
 
 - **Storage durability**: corrupt localStorage enters recovery mode (raw bytes

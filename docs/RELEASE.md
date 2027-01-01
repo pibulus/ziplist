@@ -1,30 +1,31 @@
-# Sealed Release — v1.0.0
+# Sealed Release — v1.0.3
 
-ZipList is **done** at v1.0.0. This is the amber: everything needed to restore
+ZipList is **done** at v1.0.3. Earlier seals (`v1.0.0`, `v1.0.1`, `v1.0.2`) remain on GitHub with their own artifacts. This is the amber: everything needed to restore
 the live app without ever touching a dependency update.
 
 ## The seal
 
-| Thing          | Where                                                  |
-| -------------- | ------------------------------------------------------ |
-| Git tag        | `v1.0.0` (commit `f4c8593`)                            |
-| Built artifact | GitHub release asset `ziplist-v1.0.0-build.tar.gz`     |
-| Deploy stamp   | `https://ziplist.app/version.json` → `commit: f4c8593` |
-| Node version   | `.nvmrc` = `22.22.2`                                   |
-| Dependencies   | `package-lock.json` (prod tree: 0 known vulns)         |
+| Thing          | Where                                                           |
+| -------------- | --------------------------------------------------------------- |
+| Git tag        | `v1.0.3` (commit `e92e58b`)                                     |
+| Built artifact | GitHub release asset `ziplist-v1.0.3-build.tar.gz`              |
+| Deploy stamp   | live `https://ziplist.app/version.json` (seal commit `e92e58b`) |
+| Node version   | `.nvmrc` = `22.22.2`                                            |
+| Dependencies   | `package-lock.json` (prod tree: 0 known vulns)                  |
 
 ## Rebuild from the tag (any machine, no network surprises)
 
 ```sh
-git checkout v1.0.0
+git checkout v1.0.3
 npm ci                      # exact lockfile, no resolver surprises
 DEPLOY_TARGET=netlify npm run build
 # or the static-served artifact:
-tar -xzf ziplist-v1.0.0-build.tar.gz
+tar -xzf ziplist-v1.0.3-build.tar.gz
 ```
 
-`npm run check` runs the 20 regression suites (voice, device sync, list merge,
-passport, contributor flows, …) without any API key.
+`npm run check` runs all 23 chained checks (voice, device sync, list merge,
+passport, contributor flows, response parser, header parity, worker type-check,
+…) without any API key.
 
 ## Restore the live app without a rebuild
 
@@ -38,7 +39,7 @@ The build output is a self-contained SvelteKit/Netlify bundle.
   shared security headers to static/prerendered responses and marks
   `/version.json` no-store; if you front it with a reverse proxy, mirror those
   headers there too.
-- **Artifact restore:** unpack `ziplist-v1.0.0-build.tar.gz` and serve it
+- **Artifact restore:** unpack `ziplist-v1.0.3-build.tar.gz` and serve it
   statically; all list data is in the browser (localStorage), so there is no
   database to migrate.
 
