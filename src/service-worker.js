@@ -25,6 +25,9 @@ const PRECACHE_ASSETS = ASSETS.filter(
     !LAZY_CHUNKS.some((pattern) => pattern.test(path)) &&
     path !== VERSION_STAMP,
 );
+// The public shell must be cached at install so a fresh install is a usable
+// offline editor (not just the offline notice) before any online navigation.
+const INSTALL_ASSETS = [...new Set([...PRECACHE_ASSETS, "/"])];
 
 const SENSITIVE_QUERY_KEYS = [
   "code",
@@ -32,6 +35,8 @@ const SENSITIVE_QUERY_KEYS = [
   "phrase",
   "sync",
   "k",
+  "pwd",
+  "token",
   "checkout_id",
   "claim_token",
 ];
@@ -41,6 +46,7 @@ function isPrivateRoute(url) {
   if (
     pathname.startsWith("/api/") ||
     pathname.startsWith("/import") ||
+    pathname.startsWith("/j/") ||
     pathname.startsWith("/live/") ||
     pathname.startsWith("/passport") ||
     pathname.startsWith("/u/") ||
@@ -58,7 +64,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
+      .then((cache) => cache.addAll(INSTALL_ASSETS))
       .then(() => self.skipWaiting()),
   );
 });
@@ -109,14 +115,20 @@ self.addEventListener("fetch", (event) => {
       caches.match(event.request).then(
         (cached) =>
           cached ||
-          fetch(event.request).then((response) => {
-            if (isLazyChunk && response.status === 200) {
-              const clone = response.clone();
-              caches
-                .open(CACHE_NAME)
-                .then((cache) => cache.put(event.request, clone));
+          fetch(event.request).then(async (response) => {
+            if (response.status === 200) {
+              if (isLazyChunk) {
+                const clone = response.clone();
+                caches
+                  .open(CACHE_NAME)
+                  .then((cache) => cache.put(event.request, clone));
+              }
+              return response;
             }
-            return response;
+            // A chunk from an older build can 404 after a deploy; fall back to
+            // any retained cache instead of breaking the open page.
+            const fallback = await caches.match(event.request);
+            return fallback || response;
           }),
       ),
     );

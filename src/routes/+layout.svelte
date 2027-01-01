@@ -8,6 +8,7 @@
   import { deviceSyncStore } from "$lib/services/realtime/deviceSyncStore.js";
   import { hydrateContributorPassport } from "$lib/services/contributorPass.js";
   import { firstVisitService } from "$lib/services/first-visit/firstVisitService.js";
+  import { initServiceWorkerUpdates } from "$lib/services/pwa/serviceWorkerUpdates.js";
 
   let { children } = $props();
 
@@ -20,6 +21,7 @@
 
   if (browser) {
     onMount(async () => {
+      initServiceWorkerUpdates();
       const handled = deviceSyncStore.init();
       void hydrateContributorPassport();
       if (handled) {
