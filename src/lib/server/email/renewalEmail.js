@@ -84,6 +84,7 @@ export async function sendRenewalEmail({
   to,
   expiresAt,
   appUrl,
+  idempotencyKey,
   fetchImpl = fetch,
 }) {
   if (!env.RESEND_API_KEY?.trim()) return { sent: false, reason: "no_key" };
@@ -97,6 +98,7 @@ export async function sendRenewalEmail({
     headers: {
       Authorization: `Bearer ${env.RESEND_API_KEY.trim()}`,
       "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     },
     body: JSON.stringify({
       from,

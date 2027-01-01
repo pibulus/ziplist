@@ -79,6 +79,51 @@ export async function listCheckouts() {
   return store.checkouts;
 }
 
+// Lease-based claim so overlapping cron invocations never double-send.
+const RENEWAL_CLAIM_LEASE_MS = 60 * 60 * 1000;
+export async function claimRenewalReminder(id, now = Date.now()) {
+  return mutateWithCas(storage, STORE_KEY, async (raw) => {
+    const store = normalizeStore(raw);
+    const idx = store.checkouts.findIndex((candidate) => candidate.id === id);
+    if (idx === -1) return { skipWrite: true, result: false };
+    const checkout = store.checkouts[idx];
+    if (checkout.renewalReminderSentAt) {
+      return { skipWrite: true, result: false };
+    }
+    const claimedAt = Date.parse(checkout.renewalReminderClaimedAt || "");
+    if (
+      Number.isFinite(claimedAt) &&
+      now - claimedAt < RENEWAL_CLAIM_LEASE_MS
+    ) {
+      return { skipWrite: true, result: false };
+    }
+    const stamp = new Date(now).toISOString();
+    store.checkouts[idx] = {
+      ...checkout,
+      renewalReminderClaimedAt: stamp,
+      updatedAt: stamp,
+    };
+    return { nextData: store, result: true };
+  });
+}
+
+export async function releaseRenewalReminderClaim(id) {
+  return mutateWithCas(storage, STORE_KEY, async (raw) => {
+    const store = normalizeStore(raw);
+    const idx = store.checkouts.findIndex((candidate) => candidate.id === id);
+    if (idx === -1) return { skipWrite: true, result: false };
+    if (store.checkouts[idx].renewalReminderSentAt) {
+      return { skipWrite: true, result: false };
+    }
+    store.checkouts[idx] = {
+      ...store.checkouts[idx],
+      renewalReminderClaimedAt: null,
+      updatedAt: new Date().toISOString(),
+    };
+    return { nextData: store, result: true };
+  });
+}
+
 export async function markRenewalReminderSent(id) {
   return mutateWithCas(storage, STORE_KEY, async (raw) => {
     const store = normalizeStore(raw);

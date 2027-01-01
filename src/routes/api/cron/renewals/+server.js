@@ -6,8 +6,10 @@ import {
   expiryForPaidAt,
 } from "$lib/server/payments/renewalWindow.js";
 import {
+  claimRenewalReminder,
   listCheckouts,
   markRenewalReminderSent,
+  releaseRenewalReminderClaim,
 } from "$lib/server/payments/paymentStore.js";
 import { sendRenewalEmail } from "$lib/server/email/renewalEmail.js";
 
@@ -38,11 +40,17 @@ export async function POST(event) {
   let failed = 0;
 
   for (const checkout of due) {
+    // Lease claim + Resend idempotency key: overlapping/retried invocations
+    // can never send the same renewal reminder twice.
+    const claimed = await claimRenewalReminder(checkout.id);
+    if (!claimed) continue;
+
     const expiresAt = checkout.expiresAt || expiryForPaidAt(checkout.paidAt);
     const result = await sendRenewalEmail({
       to: checkout.buyerEmail,
       expiresAt,
       appUrl,
+      idempotencyKey: `renewal/${checkout.id}`,
     }).catch((error) => {
       console.error("[RenewalCron] send threw:", error?.message || error);
       return { sent: false };
@@ -52,6 +60,7 @@ export async function POST(event) {
       await markRenewalReminderSent(checkout.id);
       sent += 1;
     } else {
+      await releaseRenewalReminderClaim(checkout.id).catch(() => {});
       failed += 1;
     }
   }
