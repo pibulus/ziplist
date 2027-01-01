@@ -124,6 +124,14 @@ function json(data: unknown, status = 200) {
   });
 }
 
+function safeDecodePathPart(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 export class ListRoom {
   constructor(
     private ctx: DurableObjectState,
@@ -131,7 +139,8 @@ export class ListRoom {
   ) {}
 
   private async isSyncRoom(url: URL): Promise<boolean> {
-    const roomId = decodeURIComponent(url.pathname.split("/").pop() || "");
+    const roomId = safeDecodePathPart(url.pathname.split("/").pop() || "");
+    if (roomId === null) return false;
     if (!roomId.startsWith("zl_p") && !roomId.startsWith("zl_sync_")) {
       return false;
     }
@@ -258,6 +267,8 @@ export class ListRoom {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     if (typeof message !== "string") return;
+    // Snapshots are capped well under this; refuse oversized frames before parse.
+    if (message.length > 256 * 1024) return;
 
     const user = ws.deserializeAttachment() as ConnectionState | null;
     const isSync = Boolean(user?.isSync);
@@ -385,7 +396,11 @@ export class ListRoom {
 
     let payload: unknown;
     try {
-      payload = await request.json();
+      const rawBody = await request.text();
+      if (rawBody.length > 256 * 1024) {
+        return json({ error: "Request payload is too large." }, 413);
+      }
+      payload = JSON.parse(rawBody);
     } catch {
       return json({ error: "Invalid JSON." }, 400);
     }
@@ -439,7 +454,7 @@ export class ListRoom {
     }
 
     return json({
-      roomId: decodeURIComponent(url.pathname.split("/").pop() || ""),
+      roomId: safeDecodePathPart(url.pathname.split("/").pop() || "") || "",
       listId: data.id,
       tier: metadata.tier,
       expiresAt: metadata.expiresAt,
@@ -668,7 +683,13 @@ export default {
       );
     }
 
-    const roomId = decodeURIComponent(match[1]);
+    const roomId = safeDecodePathPart(match[1]);
+    if (roomId === null) {
+      return withCorsHeaders(
+        request,
+        new Response("Not found", { status: 404 }),
+      );
+    }
 
     // Shape-check BEFORE idFromName, because idFromName + fetch INSTANTIATES a
     // Durable Object. Unvalidated, any string minted one, so anyone could spin
