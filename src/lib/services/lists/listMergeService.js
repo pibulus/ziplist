@@ -262,12 +262,20 @@ export function mergeSingleItem(localItem, incomingItem, now = Date.now()) {
   const localTime = getItemTimestamp(localItem);
   const incomingTime = getItemTimestamp(incomingItem);
 
-  // Field 1: Text & Tags (newer text edit wins)
+  // Field 1: Text & Tags (newer text edit wins; exact ties resolve
+  // deterministically by content so both merge orders agree).
   let text = localItem.text;
   let tags = localItem.tags;
   if (incomingTime > localTime) {
     text = incomingItem.text;
     tags = incomingItem.tags;
+  } else if (incomingTime === localTime) {
+    const localKey = `${localItem.text ?? ""}\u0000${JSON.stringify(localItem.tags || [])}`;
+    const incomingKey = `${incomingItem.text ?? ""}\u0000${JSON.stringify(incomingItem.tags || [])}`;
+    if (incomingKey > localKey) {
+      text = incomingItem.text;
+      tags = incomingItem.tags;
+    }
   }
 
   // Field 2: Checked & CompletedAt (independent timestamp comparison).
@@ -464,8 +472,28 @@ export function mergeCollections({
         hasLocalDifferences = true;
       }
 
-      // Metadata (name, color) follows higher timestamp
-      const metadataSource = incomingTime > localTime ? incoming : local;
+      // Metadata (name, color) follows higher timestamp; exact tie resolves
+      // deterministically so devices converge instead of ping-ponging.
+      const metadataKey = (list) =>
+        JSON.stringify([
+          list.name ?? "",
+          list.color ?? "",
+          list.primaryColor ?? "",
+          list.accentColor ?? "",
+          list.glowColor ?? "",
+        ]);
+      const metadataSource =
+        incomingTime > localTime
+          ? incoming
+          : incomingTime === localTime &&
+              metadataKey(incoming) > metadataKey(local)
+            ? incoming
+            : local;
+
+      // A list that survived (newer than its tombstone) clears that tombstone.
+      if (mergedDeletedListIds[listId]) {
+        delete mergedDeletedListIds[listId];
+      }
 
       // Merge item tombstones
       const mergedDeletedItems = mergeTombstones(
@@ -489,6 +517,12 @@ export function mergeCollections({
         incoming.items,
         mergedDeletedItems,
       );
+
+      // A surviving (resurrected) item outranks its old tombstone: drop the
+      // tombstone or it keeps killing older copies on third devices.
+      for (const item of mergedItems) {
+        if (mergedDeletedItems[item.id]) delete mergedDeletedItems[item.id];
+      }
 
       // Check if local had items or edits newer than incoming
       if (!hasLocalDifferences && Array.isArray(local.items)) {
@@ -522,11 +556,13 @@ export function mergeCollections({
       });
     } else if (local) {
       hasLocalDifferences = true;
+      if (mergedDeletedListIds[listId]) delete mergedDeletedListIds[listId];
       reconciledLists.push({
         ...local,
         deletedItemIds: pruneStaleTombstones(local.deletedItemIds, now),
       });
     } else if (incoming) {
+      if (mergedDeletedListIds[listId]) delete mergedDeletedListIds[listId];
       reconciledLists.push({
         ...incoming,
         deletedItemIds: pruneStaleTombstones(incoming.deletedItemIds, now),

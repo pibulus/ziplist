@@ -1107,6 +1107,7 @@ function createListsStore() {
 
       // Ensure we have at least one list
       let activeListId = state.activeListId;
+      let recreatedDefaultId = null;
       if (newLists.length === 0) {
         const defaultList = normalizeListRecord(
           { ...DEFAULT_LISTS[0], items: [] },
@@ -1114,6 +1115,7 @@ function createListsStore() {
         );
         newLists.push(defaultList);
         activeListId = defaultList.id;
+        recreatedDefaultId = defaultList.id;
       } else if (state.activeListId === listId) {
         // If we deleted the active list, select the first list
         activeListId = newLists[0].id;
@@ -1123,6 +1125,9 @@ function createListsStore() {
         ...(state.deletedListIds || {}),
         [listId]: Date.now(),
       };
+      // Recreating the default list must not leave its own tombstone alive to
+      // delete a peer's fresh copy on the next sync.
+      if (recreatedDefaultId) delete nextDeleted[recreatedDefaultId];
 
       return {
         ...state,
