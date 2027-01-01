@@ -125,7 +125,8 @@ function createDeviceSyncStore() {
   }
 
   async function fetchRelayCatchUp(attempt) {
-    if (!activeHost || !activeRoomId || !roomKey || heardCatchUp) return false;
+    if (!activeHost || !activeRoomId || !roomKey || heardCatchUp)
+      return "skipped";
     try {
       const protocol =
         activeHost.startsWith("localhost") ||
@@ -138,16 +139,21 @@ function createDeviceSyncStore() {
         `${protocol}://${activeHost}/parties/main/${encodeURIComponent(activeRoomId)}`,
         { cache: "no-store" },
       );
-      if (attempt !== connectAttempt || heardCatchUp || !res.ok) return false;
+      if (attempt !== connectAttempt || heardCatchUp) return "skipped";
+      // 404 from a sync room is a CONFIRMED empty room — the only state
+      // allowed to trigger seeding. A 5xx/network error is not.
+      if (res.status === 404) return "empty";
+      if (!res.ok) return "error";
       const envelope = await res.json().catch(() => null);
       if (envelope && envelope.ct && envelope.iv) {
         await handleRemoteEnvelope(envelope);
-        return true;
+        return "envelope";
       }
+      return "error";
     } catch {
       // Relay catch-up is best-effort; WebSocket handles live sync.
+      return "error";
     }
-    return false;
   }
 
   /**
@@ -254,15 +260,24 @@ function createDeviceSyncStore() {
         // pull via HTTP before deciding whether to seed the room with local lists.
         heardCatchUp = false;
         if (catchUpTimer) clearTimeout(catchUpTimer);
-        catchUpTimer = setTimeout(async () => {
+        let catchUpRetries = 0;
+        const runCatchUp = async () => {
           catchUpTimer = null;
           if (attempt !== connectAttempt || heardCatchUp) return;
-          const pulled = await fetchRelayCatchUp(attempt);
+          const outcome = await fetchRelayCatchUp(attempt);
           if (attempt !== connectAttempt) return;
-          if (!pulled && !heardCatchUp) {
+          if (outcome === "empty" && !heardCatchUp) {
             void pushLocalEnvelope({ allowEmpty: false });
+          } else if (
+            outcome === "error" &&
+            !heardCatchUp &&
+            catchUpRetries < 3
+          ) {
+            catchUpRetries += 1;
+            catchUpTimer = setTimeout(runCatchUp, 3000);
           }
-        }, CATCH_UP_GRACE_MS);
+        };
+        catchUpTimer = setTimeout(runCatchUp, CATCH_UP_GRACE_MS);
       });
 
       socket.addEventListener("message", async (event) => {
