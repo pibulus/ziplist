@@ -426,7 +426,10 @@ export class ListRoom {
     }
     const existingRoom = await this.getRoomState();
     if (existingRoom.listData && !existingRoom.expired) {
-      if (!(await this.isPasswordAllowed(url))) {
+      const suppliedCreatePassword = sanitizeLivePassword(
+        createPayload.password ?? url.searchParams.get("pwd"),
+      );
+      if (!(await this.isPasswordAllowed(url, suppliedCreatePassword))) {
         return json({ error: "Room already active." }, 409);
       }
       // Preserve existing active list/supporter tier if another client hits create on an open room
@@ -445,7 +448,9 @@ export class ListRoom {
     ) as LiveRoomMetadata;
     await this.saveRoomMetadata(metadata);
 
-    const password = sanitizeLivePassword(url.searchParams.get("pwd"));
+    const password = sanitizeLivePassword(
+      createPayload.password ?? url.searchParams.get("pwd"),
+    );
     if (password) {
       // Store only a hash so a storage compromise never reveals the
       // shareable-link password. The plaintext still travels in the link
@@ -501,9 +506,12 @@ export class ListRoom {
       return {
         listData: payload.listData,
         metadata: this.isRecord(payload.metadata) ? payload.metadata : {},
+        password:
+          typeof payload.password === "string" ? payload.password : undefined,
+        // Legacy callers may still pass ?pwd= in the URL; handled in handleCreate.
       };
     }
-    return { listData: payload, metadata: {} };
+    return { listData: payload, metadata: {}, password: undefined };
   }
 
   private isRecord(value: unknown): value is Record<string, unknown> {
@@ -512,7 +520,11 @@ export class ListRoom {
 
   // ── Storage ──────────────────────────────────────────────────────────
 
-  private async isPasswordAllowed(url: URL) {
+  private async isPasswordAllowed(url: URL, suppliedOverride?: string | null) {
+    const suppliedPassword = (pwd?: string | null) =>
+      sanitizeLivePassword(
+        pwd ?? suppliedOverride ?? url.searchParams.get("pwd"),
+      );
     const storedHash = await this.ctx.storage.get<string>("passwordHash");
 
     // Legacy rooms created before hashing stored plaintext under "password".
@@ -520,7 +532,7 @@ export class ListRoom {
     if (!storedHash) {
       const legacy = await this.ctx.storage.get<string>("password");
       if (!legacy) return true;
-      const supplied = sanitizeLivePassword(url.searchParams.get("pwd"));
+      const supplied = suppliedPassword();
       if (supplied && timingSafeStringEqual(legacy, supplied)) {
         await this.ctx.storage.put("passwordHash", await hashPassword(legacy));
         await this.ctx.storage.delete("password");
@@ -529,7 +541,7 @@ export class ListRoom {
       return false;
     }
 
-    const supplied = sanitizeLivePassword(url.searchParams.get("pwd"));
+    const supplied = suppliedPassword();
     if (!supplied) return false;
     return timingSafeStringEqual(storedHash, await hashPassword(supplied));
   }

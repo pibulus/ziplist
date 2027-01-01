@@ -133,11 +133,8 @@ export async function POST(event) {
       tier,
       expiresAt: new Date(Date.now() + effectiveTtlMs).toISOString(),
     });
-    const query = sanitizedPassword
-      ? `?pwd=${encodeURIComponent(sanitizedPassword)}`
-      : "";
     const response = await fetch(
-      `${protocol}://${host}/parties/main/${encodeURIComponent(roomId)}${query}`,
+      `${protocol}://${host}/parties/main/${encodeURIComponent(roomId)}`,
       {
         method: "POST",
         headers: {
@@ -149,6 +146,7 @@ export async function POST(event) {
         body: JSON.stringify({
           listData: sanitizedListData,
           metadata: roomMetadata,
+          ...(sanitizedPassword ? { password: sanitizedPassword } : {}),
         }),
         signal: AbortSignal.timeout(8000),
       },

@@ -241,12 +241,14 @@ export function generatePhraseShareUrl(phrase, password = null) {
   if (typeof window === "undefined" || !phrase) return "";
 
   const baseUrl = `${window.location.origin}/j/${phrase}`;
-  return password ? `${baseUrl}?pwd=${encodeURIComponent(password)}` : baseUrl;
+  // Password lives in the fragment: it never reaches server logs or Referer
+  // headers (and SvelteKit's /j route forwards it to /live in the fragment).
+  return password ? `${baseUrl}#pwd=${encodeURIComponent(password)}` : baseUrl;
 }
 
 export function generateShareUrl(roomId, password = null) {
   if (typeof window === "undefined") return "";
 
   const baseUrl = `${window.location.origin}/live/${roomId}`;
-  return password ? `${baseUrl}?pwd=${encodeURIComponent(password)}` : baseUrl;
+  return password ? `${baseUrl}#pwd=${encodeURIComponent(password)}` : baseUrl;
 }

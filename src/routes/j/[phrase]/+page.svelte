@@ -34,7 +34,8 @@
     }
 
     const query = $page.url.searchParams.toString();
-    await goto(`/live/${roomId}${query ? `?${query}` : ""}`, {
+    const hash = $page.url.hash || "";
+    await goto(`/live/${roomId}${query ? `?${query}` : ""}${hash}`, {
       replaceState: true,
     });
   });

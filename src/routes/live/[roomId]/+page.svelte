@@ -44,7 +44,36 @@
 
   // Get room ID from URL
   $: roomId = $page.params.roomId;
-  $: password = $page.url.searchParams.get("pwd");
+  $: password = readRoomPassword($page.url);
+
+  function readRoomPassword(url) {
+    const hashParams = new URLSearchParams((url.hash || "").replace(/^#/, ""));
+    return hashParams.get("pwd") || url.searchParams.get("pwd");
+  }
+
+  function stripPasswordFromAddressBar() {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    let changed = false;
+    if (url.searchParams.has("pwd")) {
+      url.searchParams.delete("pwd");
+      changed = true;
+    }
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
+    if (hashParams.has("pwd")) {
+      hashParams.delete("pwd");
+      const nextHash = hashParams.toString();
+      url.hash = nextHash ? `#${nextHash}` : "";
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState(
+        {},
+        document.title,
+        url.pathname + (url.search || "") + (url.hash || ""),
+      );
+    }
+  }
 
   let isLoading = true;
   let error = null;
@@ -259,8 +288,10 @@
     window.addEventListener("ziplist-open-paste", handleOpenPaste);
     window.addEventListener("ziplist-open-contributor", handleOpenContributor);
 
+    const initialPassword = password;
+    stripPasswordFromAddressBar();
     try {
-      await joinRoom(password);
+      await joinRoom(initialPassword);
     } catch (err) {
       errorCode = err.code || null;
       if (errorCode === "room_expired" || errorCode === "room_not_found") {
