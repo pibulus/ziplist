@@ -212,7 +212,7 @@
             class="text-sm font-bold tracking-tight sm:text-base"
             style="color: var(--zl-vibe-accent-text, #db2777);"
           >
-            The shareable voice list thing.
+            One shopping list. Two ends of the supermarket.
           </p>
         </div>
 

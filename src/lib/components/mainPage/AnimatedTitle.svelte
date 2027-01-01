@@ -13,7 +13,7 @@
   // Component props
   export let title = "ZipList";
   export let subtitle =
-    "Zip up a list, lickety-split.\nThe shareable voice list thing.";
+    "Zip up a list, lickety-split.\nOne shopping list. Two ends of the supermarket.";
 
   // AppSuffix configuration
   export let showAppSuffix = true;
