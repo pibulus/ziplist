@@ -584,6 +584,37 @@ function createListsStore() {
   });
 
   let _initialized = false;
+  let _recoveryMode = false;
+  let _recoveryRaw = null;
+
+  // Stored bytes exist but cannot be read as a lists array. Never overwrite
+  // the only copy with starter defaults: keep the raw bytes (also copy to a
+  // recovery key when there's room), show a usable starter view, and block
+  // every persistence path until the data is exported or deliberately reset.
+  function enterRecoveryMode(raw) {
+    _recoveryMode = true;
+    _recoveryRaw = raw;
+    console.error(
+      "[ListsStore] Stored lists data is unreadable — recovery mode on, nothing will be overwritten.",
+    );
+    try {
+      localStorage.setItem(
+        `${STORAGE_KEYS.LISTS_RECOVERY_PREFIX}${Date.now()}`,
+        raw,
+      );
+    } catch {
+      // Best-effort copy only; the original key stays untouched regardless.
+    }
+    const defaultLists = starterLists().map((list, index) =>
+      normalizeListRecord(list, index),
+    );
+    set({
+      lists: defaultLists,
+      activeListId: defaultLists[0].id,
+      deletedListIds: {},
+      version: CURRENT_VERSION,
+    });
+  }
 
   // Initialize from localStorage or with defaults
   function initialize() {
@@ -592,6 +623,7 @@ function createListsStore() {
     _initialized = true;
 
     try {
+      const rawSnapshotJSON = localStorage.getItem(STORAGE_KEYS.LISTS_SNAPSHOT);
       const rawListsJSON = localStorage.getItem(STORAGE_KEYS.LISTS);
       const rawDeletedJSON = localStorage.getItem(
         STORAGE_KEYS.DELETED_LIST_IDS,
@@ -611,13 +643,41 @@ function createListsStore() {
       }
 
       let storedLists = null;
+      let snapshotActiveListId = null;
+      let corruptRaw = null;
 
-      try {
-        if (rawListsJSON) {
-          storedLists = JSON.parse(rawListsJSON);
+      if (rawSnapshotJSON !== null) {
+        try {
+          const snapshot = JSON.parse(rawSnapshotJSON);
+          if (snapshot && Array.isArray(snapshot.lists)) {
+            storedLists = snapshot.lists;
+            storedDeletedListIds = pruneStaleTombstones(
+              snapshot.deletedListIds || {},
+            );
+            snapshotActiveListId =
+              typeof snapshot.activeListId === "string"
+                ? snapshot.activeListId
+                : null;
+            _lastSnapshotRevision = Number(snapshot.revision) || 0;
+          } else {
+            corruptRaw = rawSnapshotJSON;
+          }
+        } catch {
+          corruptRaw = rawSnapshotJSON;
         }
-      } catch (parseError) {
-        console.error("Error parsing lists JSON:", parseError);
+      } else if (rawListsJSON) {
+        try {
+          const parsed = JSON.parse(rawListsJSON);
+          if (Array.isArray(parsed)) storedLists = parsed;
+          else corruptRaw = rawListsJSON;
+        } catch {
+          corruptRaw = rawListsJSON;
+        }
+      }
+
+      if (corruptRaw !== null) {
+        enterRecoveryMode(corruptRaw);
+        return;
       }
 
       // A `live_<roomId>` list is a VIEW of somebody else's list, minted when
@@ -636,9 +696,9 @@ function createListsStore() {
         );
       }
 
-      const storedActiveListId = localStorage.getItem(
-        STORAGE_KEYS.ACTIVE_LIST_ID,
-      );
+      const storedActiveListId =
+        snapshotActiveListId ??
+        localStorage.getItem(STORAGE_KEYS.ACTIVE_LIST_ID);
 
       // Initialize with stored data or defaults
       if (storedLists && storedLists.length > 0) {
@@ -684,16 +744,11 @@ function createListsStore() {
         const finalListsJSON = JSON.stringify(finalLists);
         const needsPersistence =
           isOldSchema ||
-          finalListsJSON !== rawListsJSON ||
+          finalListsJSON !== JSON.stringify(storedLists) ||
           resolvedActiveListId !== storedActiveListId;
 
         if (needsPersistence) {
           persistToStorage();
-        } else {
-          _lastPersistedListsRef = finalLists;
-          _lastPersistedActiveListId = resolvedActiveListId || "";
-          _lastPersistedVersion = String(CURRENT_VERSION);
-          _lastPersistedDeletedRef = storedDeletedListIds;
         }
       } else {
         const defaultLists = starterLists().map((list, index) =>
@@ -731,13 +786,10 @@ function createListsStore() {
   let _persistTimer = null;
   let _lifecycleFlushRegistered = false;
   let _persistDirty = false;
-  let _lastPersistedListsRef = null;
-  let _lastPersistedActiveListId = null;
-  let _lastPersistedVersion = null;
-  let _lastPersistedDeletedRef = null;
+  let _lastSnapshotRevision = 0;
 
   function persistToStorage({ immediate = false } = {}) {
-    if (!browser) return;
+    if (!browser || _recoveryMode) return;
     _persistDirty = true;
     if (immediate) {
       _flushToStorage();
@@ -752,58 +804,129 @@ function createListsStore() {
     persistToStorage({ immediate: true });
   }
 
+  // Merge a snapshot another tab wrote into this tab's state (local-first
+  // tombstones, live_* views preserved). Shared by flush and the storage event.
+  function mergeRemoteCollection(state, remote) {
+    const reconciled = mergeCollections({
+      localLists: state.lists.filter((l) => !isPristineStarterList(l)),
+      incomingLists: Array.isArray(remote.lists) ? remote.lists : [],
+      localDeletedListIds: state.deletedListIds || {},
+      incomingDeletedListIds: remote.deletedListIds || {},
+      maxLists: getMaxListCount(),
+    });
+    const merged = new Map(
+      reconciled.lists.map((l, index) => [l.id, normalizeListRecord(l, index)]),
+    );
+    const normalizedLists = [];
+    for (const list of state.lists) {
+      if (list.id.startsWith("live_")) {
+        normalizedLists.push(list);
+      } else if (merged.has(list.id)) {
+        normalizedLists.push(merged.get(list.id));
+        merged.delete(list.id);
+      }
+    }
+    normalizedLists.push(...merged.values());
+
+    let activeListId = state.activeListId;
+    if (!normalizedLists.some((l) => l.id === activeListId)) {
+      activeListId = normalizedLists[0]?.id || null;
+    }
+
+    const nextState = {
+      ...state,
+      lists: normalizedLists,
+      deletedListIds: reconciled.deletedListIds,
+      activeListId,
+    };
+    const changed =
+      JSON.stringify(nextState.lists) !== JSON.stringify(state.lists) ||
+      JSON.stringify(nextState.deletedListIds || {}) !==
+        JSON.stringify(state.deletedListIds || {}) ||
+      nextState.activeListId !== state.activeListId;
+    return { nextState, changed };
+  }
+
   function _flushToStorage() {
     if (_persistTimer) {
       clearTimeout(_persistTimer);
       _persistTimer = null;
     }
-    if (!_persistDirty) return;
+    if (!_persistDirty || _recoveryMode) return;
 
     try {
-      const state = get({ subscribe });
-      let wroteAnything = false;
+      let state = get({ subscribe });
 
-      if (state.lists !== _lastPersistedListsRef) {
-        const listsJSON = JSON.stringify(state.lists);
-        localStorage.setItem(STORAGE_KEYS.LISTS, listsJSON);
-        _lastPersistedListsRef = state.lists;
-        wroteAnything = true;
+      // Another tab may have written a newer snapshot since we last saw it.
+      // Merge it before writing so a stale tab cannot clobber live edits.
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(STORAGE_KEYS.LISTS_SNAPSHOT);
+        if (raw) {
+          try {
+            const remote = JSON.parse(raw);
+            const remoteRevision = Number(remote?.revision) || 0;
+            if (
+              remote &&
+              Array.isArray(remote.lists) &&
+              remoteRevision > _lastSnapshotRevision
+            ) {
+              _lastSnapshotRevision = remoteRevision;
+              const { nextState, changed } = mergeRemoteCollection(
+                state,
+                remote,
+              );
+              if (changed) {
+                state = nextState;
+                set(nextState);
+              }
+            }
+          } catch {
+            // Malformed foreign snapshot: our own write below replaces it.
+          }
+        }
       }
 
-      const activeId = state.activeListId || "";
-      if (activeId !== _lastPersistedActiveListId) {
-        localStorage.setItem(STORAGE_KEYS.ACTIVE_LIST_ID, activeId);
-        _lastPersistedActiveListId = activeId;
-        wroteAnything = true;
-      }
+      const nextRevision = _lastSnapshotRevision + 1;
+      const prunedDeleted = pruneStaleTombstones(state.deletedListIds || {});
+      const snapshot = {
+        v: 1,
+        revision: nextRevision,
+        savedAt: Date.now(),
+        activeListId: state.activeListId || "",
+        lists: state.lists,
+        deletedListIds: prunedDeleted,
+      };
 
-      const versionStr = String(state.version);
-      if (versionStr !== _lastPersistedVersion) {
-        localStorage.setItem(STORAGE_KEYS.LISTS_VERSION, versionStr);
-        _lastPersistedVersion = versionStr;
-        wroteAnything = true;
-      }
+      // ONE key = the whole durable state, so a quota failure can't leave a
+      // half-written collection (e.g. deletion without its tombstone).
+      localStorage.setItem(
+        STORAGE_KEYS.LISTS_SNAPSHOT,
+        JSON.stringify(snapshot),
+      );
+      _lastSnapshotRevision = nextRevision;
+      _persistDirty = false;
 
-      if (
-        state.deletedListIds &&
-        state.deletedListIds !== _lastPersistedDeletedRef
-      ) {
+      // Legacy keys kept in sync for any older cached client. Best-effort —
+      // the snapshot key is authoritative.
+      try {
+        localStorage.setItem(STORAGE_KEYS.LISTS, JSON.stringify(state.lists));
+        localStorage.setItem(
+          STORAGE_KEYS.ACTIVE_LIST_ID,
+          state.activeListId || "",
+        );
+        localStorage.setItem(STORAGE_KEYS.LISTS_VERSION, String(state.version));
         localStorage.setItem(
           STORAGE_KEYS.DELETED_LIST_IDS,
-          JSON.stringify(pruneStaleTombstones(state.deletedListIds)),
+          JSON.stringify(prunedDeleted),
         );
-        _lastPersistedDeletedRef = state.deletedListIds;
-        wroteAnything = true;
+      } catch {
+        // Snapshot already saved; a failed legacy mirror doesn't lose data.
       }
-
-      _persistDirty = false;
 
       // Every write lands here, so this is the one place that knows the user
       // has data worth keeping. Fire-and-forget, at most once per browser —
       // asking earlier would prompt about protecting data that doesn't exist.
-      if (wroteAnything) {
-        void ensureDurableStorage();
-      }
+      void ensureDurableStorage();
     } catch (error) {
       console.error("Error persisting lists to storage:", error);
       if (error.name === "QuotaExceededError" || error.code === 22) {
@@ -836,6 +959,26 @@ function createListsStore() {
       if (document.visibilityState === "hidden") {
         _flushToStorage();
       }
+    });
+    // Another tab saved a snapshot: merge it into this tab's view so both
+    // tabs converge instead of holding diverging in-memory collections.
+    window.addEventListener("storage", (event) => {
+      if (event.key !== STORAGE_KEYS.LISTS_SNAPSHOT || !event.newValue) return;
+      let remote;
+      try {
+        remote = JSON.parse(event.newValue);
+      } catch {
+        return;
+      }
+      if (!remote || !Array.isArray(remote.lists)) return;
+      const remoteRevision = Number(remote.revision) || 0;
+      if (remoteRevision <= _lastSnapshotRevision) return;
+      _lastSnapshotRevision = remoteRevision;
+      const current = get({ subscribe });
+      const { nextState, changed } = mergeRemoteCollection(current, remote);
+      if (!changed) return;
+      set(nextState);
+      persistToStorage();
     });
     _lifecycleFlushRegistered = true;
   }
@@ -2244,6 +2387,8 @@ function createListsStore() {
     persistToStorage,
     exportCollectionBundle,
     importCollectionBundle,
+    getRecoveryBackup: () => (_recoveryMode ? _recoveryRaw : null),
+    isRecoveryMode: () => _recoveryMode,
   };
 }
 

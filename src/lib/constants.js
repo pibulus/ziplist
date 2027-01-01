@@ -50,6 +50,8 @@ export const STORAGE_KEYS = {
 
   // Lists Related
   LISTS: "ziplist-lists",
+  LISTS_SNAPSHOT: "ziplist-lists-snapshot",
+  LISTS_RECOVERY_PREFIX: "ziplist-lists-recovery-",
   ACTIVE_LIST_ID: "ziplist-active-list-id",
   LISTS_VERSION: "ziplist-lists-version",
   DELETED_LIST_IDS: "ziplist-deleted-list-ids",
