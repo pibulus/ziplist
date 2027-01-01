@@ -26,10 +26,7 @@ import {
   LIVE_MESSAGE_TYPES,
   sanitizeLiveListData,
 } from "./liveListProtocol.js";
-import {
-  mergeSingleItem,
-  mergeTombstones,
-} from "../lists/listMergeService.js";
+import { mergeSingleItem, mergeTombstones } from "../lists/listMergeService.js";
 import {
   getLiveActivityStore,
   cleanupLiveActivityStore,
@@ -104,12 +101,6 @@ function getTimestamp(value) {
   return Number.isNaN(timestamp) ? 0 : timestamp;
 }
 
-function isLocalSnapshotNewer(localList, serverList) {
-  return (
-    getTimestamp(localList?.updatedAt) > getTimestamp(serverList?.updatedAt)
-  );
-}
-
 function withRemoteSync(listId, callback) {
   remoteSyncingLists.add(listId);
   try {
@@ -170,10 +161,15 @@ function mergeIncomingLiveSnapshot(existing, incoming) {
         // Check if merge kept any local-only or strictly newer local state
         if (
           getItemStamp(merged) > getItemStamp(incomingItem) ||
-          (merged.subItems?.length || 0) !== (incomingItem.subItems?.length || 0) ||
+          (merged.subItems?.length || 0) !==
+            (incomingItem.subItems?.length || 0) ||
           (merged.subItems || []).some((ms) => {
-            const incSub = (incomingItem.subItems || []).find((s) => s.id === ms.id);
-            return !incSub || ms.done !== incSub.done || ms.text !== incSub.text;
+            const incSub = (incomingItem.subItems || []).find(
+              (s) => s.id === ms.id,
+            );
+            return (
+              !incSub || ms.done !== incSub.done || ms.text !== incSub.text
+            );
           }) ||
           merged.checked !== incomingItem.checked ||
           merged.text !== incomingItem.text
@@ -187,14 +183,19 @@ function mergeIncomingLiveSnapshot(existing, incoming) {
     }
   }
 
-  // Keep local-only items ONLY if they are newer than the peer's snapshot and
-  // not tombstoned — intentional peer deletions from both new and legacy clients win.
+  // The server caps snapshots at MAX_ITEMS. When it does, local-only items
+  // beyond the cap are overflow — never treat server truncation as a deletion.
+  const incomingAtCap =
+    (incoming.items || []).length >= LIVE_LIST_LIMITS.MAX_ITEMS;
+
+  // Keep local-only items if they are newer than the peer's snapshot and not
+  // tombstoned — or if the server snapshot was simply truncated by its cap.
   for (const localItem of existing.items || []) {
     if (!localItem?.id || incomingIds.has(localItem.id)) continue;
     const deletedAt = mergedDeletedItemIds[localItem.id] || 0;
     const localStamp = getItemStamp(localItem);
     if (deletedAt > 0 && deletedAt >= localStamp) continue;
-    if (localStamp > incomingUpdatedMs) {
+    if (incomingAtCap || localStamp > incomingUpdatedMs) {
       mergedItems.push(localItem);
       retainedNewerLocalState = true;
     }
@@ -220,7 +221,12 @@ function upsertLiveList(listId, roomId, listData, options = {}) {
   let nextData = listData;
   let retainedNewerLocalState = false;
 
-  if (options.merge && existing && Array.isArray(existing.items) && existing.items.length > 0) {
+  if (
+    options.merge &&
+    existing &&
+    Array.isArray(existing.items) &&
+    existing.items.length > 0
+  ) {
     const merged = mergeIncomingLiveSnapshot(existing, listData);
     nextData = merged.mergedList;
     retainedNewerLocalState = merged.retainedNewerLocalState;
@@ -235,8 +241,12 @@ function upsertLiveList(listId, roomId, listData, options = {}) {
       ...(existing?.liveSyncPhrase
         ? { liveSyncPhrase: existing.liveSyncPhrase }
         : {}),
-      ...(existing?.livePasscode ? { livePasscode: existing.livePasscode } : {}),
-      ...(existing?.liveLifespan ? { liveLifespan: existing.liveLifespan } : {}),
+      ...(existing?.livePasscode
+        ? { livePasscode: existing.livePasscode }
+        : {}),
+      ...(existing?.liveLifespan
+        ? { liveLifespan: existing.liveLifespan }
+        : {}),
     },
     listId,
   );
@@ -485,11 +495,23 @@ export async function connectToLive(listId, roomId, password = null) {
           }
 
           const localList = getListSnapshot(listId);
-          const shouldPushLocal =
-            connection.initialized && isLocalSnapshotNewer(localList, safeData);
+          const hasLocalContent = Boolean(
+            localList &&
+            (!localList.id || !localList.id.startsWith("live_")
+              ? true
+              : (localList.items?.length || 0) > 0),
+          );
+          let shouldPushLocal = false;
 
-          if (shouldPushLocal) {
-            sendListSnapshot(listId, socket);
+          if (hasLocalContent) {
+            // Bidirectional merge even on first init/reload: an older server
+            // snapshot must not tombstone newer local items (offline edits),
+            // and local overflow past the server cap must survive.
+            withRemoteSync(listId, () => {
+              shouldPushLocal = upsertLiveList(listId, roomId, safeData, {
+                merge: true,
+              });
+            });
           } else {
             withRemoteSync(listId, () => {
               upsertLiveList(listId, roomId, safeData);
@@ -497,6 +519,7 @@ export async function connectToLive(listId, roomId, password = null) {
           }
 
           connection.initialized = true;
+          if (shouldPushLocal) sendListSnapshot(listId, socket);
           settleReady();
         },
 
