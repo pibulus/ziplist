@@ -393,7 +393,10 @@ class AudioRecorderService {
       this.holdReleasedWhilePending = true;
       if (this.holdPendingExpiry) clearTimeout(this.holdPendingExpiry);
       this.holdPendingExpiry = setTimeout(() => {
-        this.holdReleasedWhilePending = false;
+        this.holdPendingExpiry = null;
+        // A slow first-run permission prompt must not swallow the release —
+        // only forget it once nothing is starting any more.
+        if (!this.isStartingRecording) this.holdReleasedWhilePending = false;
       }, 1200);
     }
   }
@@ -478,6 +481,11 @@ class AudioRecorderService {
       uiActions.setPermissionError(false);
       this.audioChunks = [];
       this.quickTapAborted = false;
+      this.holdReleasedWhilePending = false;
+      if (this.holdPendingExpiry) {
+        clearTimeout(this.holdPendingExpiry);
+        this.holdPendingExpiry = null;
+      }
 
       let stream = null;
 
@@ -547,6 +555,9 @@ class AudioRecorderService {
         };
 
         recorder.onstop = async () => {
+          // A stale onstop (teardown / a newer session took over) must never
+          // reset or transcribe over the current recorder's state.
+          if (this.mediaRecorder !== recorder) return;
           if (this.discardingCurrentTake) {
             this.discardingCurrentTake = false;
             this.audioChunks = [];
@@ -664,8 +675,15 @@ class AudioRecorderService {
           })
           .catch(() => {});
       } catch (err) {
+        // Route teardown or a newer session landed while getUserMedia was
+        // pending: release this stream only, never clobber the live session.
+        if (sessionToken !== this.sessionToken) {
+          this.stopStream(stream);
+          return;
+        }
         this.isStartingRecording = false;
         this.isStoppingRecording = false;
+        this.holdReleasedWhilePending = false;
         this.stopStream(stream);
         this.resetRecordingSession();
         console.error(

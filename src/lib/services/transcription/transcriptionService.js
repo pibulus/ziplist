@@ -84,6 +84,10 @@ export class TranscriptionService {
       const aiComplete = normalizedTranscript.complete || [];
       const suggestedTitle = normalizedTranscript.title || "";
       const hasStructuredResult = normalizedTranscript.structured === true;
+      // Unstructured model output can only ever add/tick items — never run
+      // destructive commands (CLEAR_LIST / REMOVE_LAST_ITEM / CREATE_LIST).
+      // Prose like "don't clear list" used to match listParser's substring
+      // keywords and wipe the list; the voice schema never asks for commands.
       const parsedResult = hasStructuredResult
         ? {
             items: Array.isArray(normalizedTranscript.items)
@@ -91,7 +95,7 @@ export class TranscriptionService {
               : [],
             commands: [],
           }
-        : listParser.parse(transcriptText);
+        : { ...listParser.parse(transcriptText), commands: [] };
 
       // Stop progress loop before completing so no stale timer overwrites 100.
       this.stopProgressAnimation();
