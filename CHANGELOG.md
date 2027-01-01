@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.0.1 — Post-audit hardening (2027-01-02)
+
+- **Storage durability**: corrupt localStorage enters recovery mode (raw bytes
+  preserved, persistence blocked) instead of being overwritten with starter
+  lists; lists + tombstones written as one atomic snapshot; cross-tab
+  merge-on-write and `storage`-event convergence.
+- **Voice/list safety**: unstructured fallback can no longer execute destructive
+  commands (`CLEAR_LIST` etc.); recorder session-token guards; slow permission
+  prompts respect a released hold; bounded JSON prompt context (no more schema
+  truncation, no raw item text instructions); parser keeps `<...>` text and
+  handles root arrays; a completed item never re-adds in the same take.
+- **Live rooms**: `onInit` merges bidirectionally; server 120-item cap no longer
+  tombstones local overflow; live timestamps/tombstones clamped to now + 5m.
+- **Merge**: tombstones cleared for resurrected items/lists; deterministic
+  tie-breaks; deleting the last list clears the recreated default's tombstone.
+- **Device sync**: seeds an empty relay only on confirmed 404; transient errors
+  retry instead of overwriting a newer snapshot.
+- **Payments & auth**: Square webhook validates amount/currency/location and
+  handles refunds (licence revoked); paid checkouts never hit claim expiry;
+  renewal cron lease claim + Resend idempotency key; rekey preserves Visa
+  Stamps on fail-open; URL code links can't silently replace an existing
+  Passport; tokens require finite exp + HS256 header and upgrade fallback only
+  mints for ZipList-bound/legacy-secret tokens; `/email-pass` restricted to the
+  buyer address on file; storage fails closed in production.
+- **Provider**: empty Gemini result rescues via OpenRouter; 403/400 key errors
+  and 429 included in rescue; MIME codec params stripped; 8s abort timeouts on
+  Square/Resend/live-create fetches.
+- **PWA & lanes**: `/j/` and `pwd`/`token` private to the service worker;
+  install caches `/`; stale chunk 404 falls back to cache; installed PWAs check
+  for updates and reload on `controllerchange`; shared security-header policy
+  with Node-lane `scripts/serve-node.mjs` wrapper (verified headers on static +
+  `/version.json` no-store); `DEPLOY_TARGET=netlify` pinned in `netlify.toml`;
+  header parity check and worker `tsc` gate added to `npm run check`.
+- **Worker**: 256KB body/frame caps and safe URI decoding.
+
 ## 1.0.0 — The 1-Layer Modular Hierarchy & Resampling Release
 
 Sealed 2027-01-01 (`v1.0.0`). Build archive: `ziplist-v1.0.0-build.tar.gz`
