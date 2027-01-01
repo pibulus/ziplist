@@ -22,7 +22,7 @@ import {
   WORDS,
 } from "./index.js";
 
-const EXPECTED_MANIFEST_SHA256 = "55acd45aeb678b5c96b838410474910c8c3ffea2dc9dd518d894b851b2397556";
+const EXPECTED_MANIFEST_SHA256 = "68bfb862a86d69fb6e8763d61c7ea1b8f72dd9c82ec5a2528a49f1f169881b0a";
 
 const vectors = JSON.parse(
   readFileSync(new URL("./test-vectors.json", import.meta.url), "utf8"),
@@ -113,13 +113,13 @@ const previewHtml = renderMembershipCard({
   qrImageUrl: "data:image/png;base64,SHOULD_NOT_RENDER",
 });
 assert.match(previewHtml, /is-preview/);
-assert.match(previewHtml, /SPECIMEN · TAP TO SHUFFLE/);
+assert.match(previewHtml, /Sample card · Shuffle look/);
 assert.match(previewHtml, />Pastel Gecko<\/p>/);
 assert.ok(!previewHtml.includes("SHOULD_NOT_RENDER"), "Preview leaked QR");
 assert.ok(!previewHtml.includes("passport-flip-btn"), "Preview leaked flip button");
 assert.ok(!previewHtml.includes("passport-card-back"), "Preview leaked back face");
 
-// Unlocked Passport v2 card: 4 words front, minted meta, QR + earned stamps back, ZERO SS- UI.
+// Unlocked Passport v2 card: collectible faces carry no key material; Pair device is deliberate.
 const unlockedHtml = renderMembershipCard({
   identity,
   skin,
@@ -135,12 +135,14 @@ assert.match(unlockedHtml, /role="group"/);
 assert.ok(!unlockedHtml.includes('role="button"'), "Nested role=button regression");
 assert.match(unlockedHtml, /data-passport-name="Misty Ibis"/);
 assert.match(unlockedHtml, />Misty Ibis<\/p>/);
-assert.match(unlockedHtml, />umbra-scanner-amplify-cosmos<\/span>/);
+assert.ok(!unlockedHtml.includes("umbra-scanner-amplify-cosmos"), "Phrase leaked onto collectible faces");
 assert.match(unlockedHtml, /GOOD TIL DEC 2027 · LINKED · 2 DEVICES/);
 assert.match(unlockedHtml, /passport-emv-chip/);
 assert.match(unlockedHtml, /passport-flip-btn/);
 assert.match(unlockedHtml, /aria-hidden="true" inert data-passport-card-back/);
-assert.match(unlockedHtml, /data:image\/png;base64,AAAA/);
+assert.ok(!unlockedHtml.includes("data:image/png;base64,AAAA"), "QR leaked onto collectible faces");
+assert.match(unlockedHtml, /data-passport-pair-toggle/);
+assert.match(unlockedHtml, /data-passport-pair-panel/);
 assert.match(unlockedHtml, /data-stamp="ziplist"/);
 assert.match(unlockedHtml, /data-stamp="talktype"/);
 assert.ok(!unlockedHtml.includes('data-stamp="qrbuddy"'), "Unearned stamp leaked");
