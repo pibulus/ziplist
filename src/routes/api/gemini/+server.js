@@ -114,6 +114,7 @@ const RESCUABLE_GEMINI_ERRORS = new Set([
   "quota",
   "invalid-key",
   "unavailable",
+  "rate-limit",
 ]);
 
 function getGeminiErrorKind(error) {
@@ -122,6 +123,8 @@ function getGeminiErrorKind(error) {
 
   if (
     status === 401 ||
+    (status === 403 && /PERMISSION_DENIED|API key not valid/i.test(message)) ||
+    (status === 400 && /API key not valid/i.test(message)) ||
     message.includes("API_KEY_INVALID") ||
     message.includes("UNAUTHENTICATED") ||
     message.includes("ACCESS_TOKEN_TYPE_UNSUPPORTED")
@@ -151,8 +154,9 @@ function getGeminiErrorKind(error) {
 }
 
 function normalizeMimeType(value) {
-  const mimeType = typeof value === "string" ? value.trim() : "";
-  return mimeType || DEFAULT_AUDIO_MIME_TYPE;
+  const raw =
+    typeof value === "string" ? value.split(";")[0].trim().toLowerCase() : "";
+  return raw.startsWith("audio/") ? raw : DEFAULT_AUDIO_MIME_TYPE;
 }
 
 function getAudioExtension(mimeType) {
@@ -521,6 +525,14 @@ export async function POST(event) {
     if (env.GEMINI_API_KEY) {
       try {
         text = await transcribeWithGemini(payload);
+        // A blocked/empty candidate is a provider failure, not a valid empty
+        // transcription — let the rescue path try the second provider.
+        if (!text || !text.trim()) {
+          throw Object.assign(
+            new Error("Gemini returned an empty transcription"),
+            { status: 503 },
+          );
+        }
       } catch (error) {
         const errorKind = getGeminiErrorKind(error);
         if (!RESCUABLE_GEMINI_ERRORS.has(errorKind)) throw error;
