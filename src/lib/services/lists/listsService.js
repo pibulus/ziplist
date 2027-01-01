@@ -97,10 +97,22 @@ export class ListsService {
       );
     }
 
+    // An item completed in this same take must not be re-added/reopened just
+    // because the model also echoed it in `items`.
+    let itemsToAdd = Array.isArray(items) ? items : [];
+    if (complete?.length && itemsToAdd.length > 0) {
+      const completedKeys = new Set(
+        complete.map((text) => getItemDedupeKey(text)).filter(Boolean),
+      );
+      itemsToAdd = itemsToAdd.filter(
+        (text) => !completedKeys.has(getItemDedupeKey(text)),
+      );
+    }
+
     // Add any new items (or reopen checked ones) on the active list
     let addResult = null;
-    if (items && items.length > 0) {
-      addResult = this._addItemsToActiveList(items, resolvedListId, {
+    if (itemsToAdd.length > 0) {
+      addResult = this._addItemsToActiveList(itemsToAdd, resolvedListId, {
         announce: false,
       });
       summary.addedCount = addResult?.addedCount || 0;

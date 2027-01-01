@@ -13,11 +13,9 @@
 export function cleanResponseText(text) {
   if (!text) return "";
 
-  // Remove any markdown code block markers
+  // Remove any markdown code block markers. Do NOT strip angle-bracket spans:
+  // item text like "Email <bob@example.com>" is legitimate JSON content.
   let cleaned = text.replace(/```(json|javascript|js)?/g, "");
-
-  // Remove any HTML-like tags that might be in the response
-  cleaned = cleaned.replace(/<\/?[^>]+(>|$)/g, "");
 
   // Remove any trailing or leading whitespace
   cleaned = cleaned.trim();
@@ -72,9 +70,8 @@ export function extractJSON(text) {
 
 function looksLikeStructuredResponse(text) {
   const cleaned = cleanResponseText(text);
-  return (
-    /^\s*(?:\{|\[)/.test(cleaned) && /"?(items|complete)"?\s*:/i.test(cleaned)
-  );
+  if (/^\s*\[/.test(cleaned)) return true;
+  return /^\s*\{/.test(cleaned) && /"?(items|complete)"?\s*:/i.test(cleaned);
 }
 
 function normalizeParsedItem(item) {
@@ -109,6 +106,10 @@ export function parseItemsFromResponse(responseText, parsedJSON = undefined) {
   // Try to extract items from JSON structure first
   const jsonData =
     parsedJSON === undefined ? extractJSON(responseText) : parsedJSON;
+
+  if (Array.isArray(jsonData)) {
+    return normalizeParsedArray(jsonData);
+  }
 
   if (jsonData && jsonData.items && Array.isArray(jsonData.items)) {
     return normalizeParsedArray(jsonData.items);

@@ -150,7 +150,7 @@ async function generateTextContent(prompt) {
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ prompt: prompt.slice(0, 12000) }),
+      body: JSON.stringify({ prompt }),
       signal: controller.signal,
     });
 

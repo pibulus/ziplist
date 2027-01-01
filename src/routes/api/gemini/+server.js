@@ -211,7 +211,10 @@ async function parseJsonBodyPayload(body) {
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw transcriptionPayloadError("Invalid transcription prompt");
   }
-  const boundedPrompt = prompt.slice(0, MAX_PROMPT_CHARS);
+  if (prompt.length > MAX_PROMPT_CHARS) {
+    throw transcriptionPayloadError("Transcription prompt is too long");
+  }
+  const boundedPrompt = prompt;
 
   if (!audioData || typeof audioData !== "string" || !audioData.trim()) {
     return {
@@ -235,10 +238,10 @@ async function parseJsonBodyPayload(body) {
 
 async function readMultipartPayload(request) {
   const formData = await request.formData();
-  const prompt = (formData.get("prompt")?.toString() || "").slice(
-    0,
-    MAX_PROMPT_CHARS,
-  );
+  const prompt = formData.get("prompt")?.toString() || "";
+  if (prompt.length > MAX_PROMPT_CHARS) {
+    throw transcriptionPayloadError("Transcription prompt is too long");
+  }
   const file = formData.get("audio_file");
 
   if (!prompt.trim()) {
