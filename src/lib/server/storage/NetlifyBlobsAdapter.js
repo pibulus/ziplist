@@ -54,7 +54,9 @@ export class NetlifyBlobsAdapter {
       });
       return { data: entry?.data || null, version: entry?.etag || null };
     } catch (error) {
-      if (isNetlifyServerless()) throw error;
+      if (isNetlifyServerless() || process.env.NODE_ENV === "production") {
+        throw error;
+      }
       console.warn(
         `[NetlifyBlobsAdapter] snapshot local fallback for ${key}:`,
         error?.message,
@@ -72,7 +74,9 @@ export class NetlifyBlobsAdapter {
       );
       return Boolean(result?.modified);
     } catch (error) {
-      if (isNetlifyServerless()) throw error;
+      if (isNetlifyServerless() || process.env.NODE_ENV === "production") {
+        throw error;
+      }
       console.warn(
         `[NetlifyBlobsAdapter] compareAndSet local fallback for ${key}:`,
         error?.message,
@@ -90,7 +94,9 @@ export class NetlifyBlobsAdapter {
       });
       return data || null;
     } catch (error) {
-      if (isNetlifyServerless()) throw error;
+      if (isNetlifyServerless() || process.env.NODE_ENV === "production") {
+        throw error;
+      }
       console.warn(
         `[NetlifyBlobsAdapter] get local fallback for ${key}:`,
         error?.message,
@@ -105,7 +111,9 @@ export class NetlifyBlobsAdapter {
       await store.setJSON(key, value);
       return true;
     } catch (error) {
-      if (isNetlifyServerless()) throw error;
+      if (isNetlifyServerless() || process.env.NODE_ENV === "production") {
+        throw error;
+      }
       console.warn(
         `[NetlifyBlobsAdapter] set local fallback for ${key}:`,
         error?.message,
