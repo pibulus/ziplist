@@ -412,7 +412,10 @@ export class ListRoom {
       // Preserve existing active list/supporter tier if another client hits create on an open room
       const currentMeta = existingRoom.metadata;
       if (currentMeta?.tier === "supporter") {
-        createPayload.metadata = currentMeta;
+        createPayload.metadata = currentMeta as unknown as Record<
+          string,
+          unknown
+        >;
       }
     }
 

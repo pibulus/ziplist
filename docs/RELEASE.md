@@ -7,9 +7,9 @@ the live app without ever touching a dependency update.
 
 | Thing          | Where                                                  |
 | -------------- | ------------------------------------------------------ |
-| Git tag        | `v1.0.0` (commit `3db4103`)                            |
+| Git tag        | `v1.0.0` (commit `f4c8593`)                            |
 | Built artifact | GitHub release asset `ziplist-v1.0.0-build.tar.gz`     |
-| Deploy stamp   | `https://ziplist.app/version.json` → `commit: 3db4103` |
+| Deploy stamp   | `https://ziplist.app/version.json` → `commit: f4c8593` |
 | Node version   | `.nvmrc` = `22.22.2`                                   |
 | Dependencies   | `package-lock.json` (prod tree: 0 known vulns)         |
 
