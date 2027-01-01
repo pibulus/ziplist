@@ -83,7 +83,11 @@ function isCheckableItem(item) {
   const text = String(item?.text || "").trim();
   if (!text) return false;
   if (text === "---") return false;
-  if (text.startsWith("## ") || text.startsWith("→ ") || text.startsWith("-> ")) {
+  if (
+    text.startsWith("## ") ||
+    text.startsWith("→ ") ||
+    text.startsWith("-> ")
+  ) {
     return false;
   }
   return true;
@@ -220,8 +224,10 @@ function mergeSubItems(
     const a = localMap.get(id);
     const b = incomingMap.get(id);
     if (a && b) {
-      const aTime = typeof a.updatedAt === "number" ? a.updatedAt : localParentTime;
-      const bTime = typeof b.updatedAt === "number" ? b.updatedAt : incomingParentTime;
+      const aTime =
+        typeof a.updatedAt === "number" ? a.updatedAt : localParentTime;
+      const bTime =
+        typeof b.updatedAt === "number" ? b.updatedAt : incomingParentTime;
       if (bTime > aTime) {
         merged.push({ ...b, updatedAt: bTime });
       } else if (aTime > bTime) {
@@ -563,6 +569,32 @@ export function mergeCollections({
  * outranks it, and one whose content changed gets fresh stamps so other
  * devices' merges know it is the newer copy.
  */
+function itemFieldsEqual(prev, item) {
+  if (prev === item) return true;
+  const keys = new Set([...Object.keys(prev), ...Object.keys(item)]);
+  for (const key of keys) {
+    const a = prev[key];
+    const b = item[key];
+    if (a === b) continue;
+    if (a == null && b == null) continue;
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (JSON.stringify(a) !== JSON.stringify(b)) return false;
+      continue;
+    }
+    if (
+      a &&
+      b &&
+      typeof a === "object" &&
+      typeof b === "object" &&
+      JSON.stringify(a) === JSON.stringify(b)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export function stampItemChanges(prevList, nextItems, now = Date.now()) {
   const prevById = new Map(prevList.items.map((item) => [item.id, item]));
   const deleted = { ...(prevList.deletedItemIds || {}) };
@@ -570,13 +602,17 @@ export function stampItemChanges(prevList, nextItems, now = Date.now()) {
   const items = nextItems.map((item) => {
     const prev = prevById.get(item.id);
     prevById.delete(item.id);
+    // Keep the previous object identity when nothing changed, so derived
+    // render caches on remote snapshots don't miss on every item.
     let next = prev
-      ? {
-          ...prev,
-          ...item,
-          tags: item.tags,
-          completedAt: item.completedAt,
-        }
+      ? itemFieldsEqual(prev, item)
+        ? prev
+        : {
+            ...prev,
+            ...item,
+            tags: item.tags,
+            completedAt: item.completedAt,
+          }
       : item;
     if (deleted[item.id]) {
       delete deleted[item.id];
@@ -619,7 +655,10 @@ export function stampItemChanges(prevList, nextItems, now = Date.now()) {
           out.updatedAt = now;
           subChanged = true;
         } else if (!prevSub) {
-          if (typeof out.updatedAt !== "number" || !Number.isFinite(out.updatedAt)) {
+          if (
+            typeof out.updatedAt !== "number" ||
+            !Number.isFinite(out.updatedAt)
+          ) {
             out.updatedAt = now;
           }
           subChanged = true;
@@ -628,7 +667,8 @@ export function stampItemChanges(prevList, nextItems, now = Date.now()) {
             subChanged = true;
           }
           const contentChanged =
-            prevSub.text !== out.text || Boolean(prevSub.done) !== Boolean(out.done);
+            prevSub.text !== out.text ||
+            Boolean(prevSub.done) !== Boolean(out.done);
           if (contentChanged) {
             subChanged = true;
             const prevSubTime =

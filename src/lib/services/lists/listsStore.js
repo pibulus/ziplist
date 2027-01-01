@@ -1185,7 +1185,7 @@ function createListsStore() {
     });
 
     if (result.ok) {
-      persistCriticalChange();
+      persistToStorage();
     }
 
     return result;
@@ -1410,7 +1410,7 @@ function createListsStore() {
     });
 
     if (result.ok && (result.addedCount > 0 || result.reopenedCount > 0)) {
-      persistCriticalChange();
+      persistToStorage();
     }
 
     return result;
@@ -1526,7 +1526,7 @@ function createListsStore() {
       };
     });
 
-    if (result.ok) persistCriticalChange();
+    if (result.ok) persistToStorage();
     return result;
   }
 
@@ -2029,7 +2029,7 @@ function createListsStore() {
       };
     });
 
-    persistCriticalChange();
+    persistToStorage();
   }
 
   // Reorder items in a list
