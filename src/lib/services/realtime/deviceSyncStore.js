@@ -487,7 +487,7 @@ function createDeviceSyncStore() {
     return extractPairingInput(text);
   }
 
-  async function applyPairing({ code }) {
+  async function applyPairing({ code, allowReplace = false }) {
     if (!code) return false;
     try {
       const res = await fetch("/api/contributor/redeem", {
@@ -505,6 +505,17 @@ function createDeviceSyncStore() {
         return false;
       }
       const canonicalCode = payload.phrase || payload.code || code;
+      // A link opened while this device already holds a different Passport
+      // must not silently re-key the vault under someone else's phrase.
+      // Deliberate Passport switches go through Settings/Passport UI.
+      const storedCode = readStoredSupporterCode();
+      if (storedCode && storedCode !== canonicalCode && !allowReplace) {
+        toast(
+          "That link would replace the Passport on this device. Open Passport settings to link it deliberately.",
+          "warning",
+        );
+        return false;
+      }
       const token = payload.token || null;
       clearLegacyPrivatePhrase();
       saveStoredSupporterCode(canonicalCode);
