@@ -88,6 +88,17 @@ function normalizeOptionalString(value, maxLength) {
   return normalized || undefined;
 }
 
+// Any participant can send a live snapshot. A future-dated timestamp would
+// make a tombstone outlive every real edit (now - time is negative, so it
+// never prunes), so clamp to "now + small clock skew".
+const MAX_LIVE_FUTURE_SKEW_MS = 5 * 60 * 1000;
+function clampLiveTimestamp(value, now = Date.now()) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  return Math.min(value, now + MAX_LIVE_FUTURE_SKEW_MS);
+}
+
 function sanitizeLiveItem(item, index) {
   if (!isRecord(item)) return null;
 
@@ -118,15 +129,12 @@ function sanitizeLiveItem(item, index) {
 
   // Preserve numeric LWW merge & added-order timestamps across live-room snapshots
   // so Passport Device Sync never mistakes live items for timestamp-0 zombies.
-  if (typeof item.addedAt === "number" && Number.isFinite(item.addedAt)) {
-    sanitized.addedAt = item.addedAt;
-  }
-  if (typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt)) {
-    sanitized.updatedAt = item.updatedAt;
-  }
-  if (typeof item.checkedAt === "number" && Number.isFinite(item.checkedAt)) {
-    sanitized.checkedAt = item.checkedAt;
-  }
+  const addedAt = clampLiveTimestamp(item.addedAt);
+  if (addedAt !== null) sanitized.addedAt = addedAt;
+  const updatedAt = clampLiveTimestamp(item.updatedAt);
+  if (updatedAt !== null) sanitized.updatedAt = updatedAt;
+  const checkedAt = clampLiveTimestamp(item.checkedAt);
+  if (checkedAt !== null) sanitized.checkedAt = checkedAt;
 
   // This sanitiser is a WHITELIST — anything not copied here is erased on every
   // remote frame. Tags added to the store without this line would vanish the
@@ -163,9 +171,8 @@ function sanitizeLiveItem(item, index) {
           text: subText,
           done: sub.done === true,
         };
-        if (typeof sub.updatedAt === "number" && Number.isFinite(sub.updatedAt)) {
-          cleanSub.updatedAt = sub.updatedAt;
-        }
+        const subUpdatedAt = clampLiveTimestamp(sub.updatedAt);
+        if (subUpdatedAt !== null) cleanSub.updatedAt = subUpdatedAt;
         return cleanSub;
       })
       .filter(Boolean);
@@ -180,8 +187,9 @@ function sanitizeLiveItem(item, index) {
     for (const [subId, ts] of Object.entries(item.deletedSubItemIds)) {
       if (count >= 50) break;
       const cleanId = normalizeString(subId, LIVE_LIST_LIMITS.MAX_ID_LENGTH);
-      if (cleanId && typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
-        cleanSubTombstones[cleanId] = ts;
+      const cleanTs = clampLiveTimestamp(ts);
+      if (cleanId && cleanTs !== null) {
+        cleanSubTombstones[cleanId] = cleanTs;
         count += 1;
       }
     }
@@ -305,8 +313,9 @@ export function sanitizeLiveListData(input) {
     for (const [itemId, ts] of Object.entries(input.deletedItemIds)) {
       if (count >= 200) break;
       const cleanId = normalizeString(itemId, LIVE_LIST_LIMITS.MAX_ID_LENGTH);
-      if (cleanId && typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
-        cleanDeleted[cleanId] = ts;
+      const cleanTs = clampLiveTimestamp(ts);
+      if (cleanId && cleanTs !== null) {
+        cleanDeleted[cleanId] = cleanTs;
         count += 1;
       }
     }
