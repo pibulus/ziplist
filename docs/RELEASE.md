@@ -33,8 +33,11 @@ The build output is a self-contained SvelteKit/Netlify bundle.
 - **Stay on Netlify:** the last deploy keeps serving while the account stands.
   Pick any commit/tag from the Netlify UI or just never push.
 - **Move to CHONK/Pi:** `adapter-node` is kept alongside `adapter-netlify`
-  (`DEPLOY_TARGET=node npm run build`, then `scripts/deploy-pi.sh`), so the
-  same tag can run as a plain Node server.
+  (`DEPLOY_TARGET=node npm run build`, then `node scripts/serve-node.mjs`),
+  so the same tag can run as a plain Node server. `serve-node.mjs` applies the
+  shared security headers to static/prerendered responses and marks
+  `/version.json` no-store; if you front it with a reverse proxy, mirror those
+  headers there too.
 - **Artifact restore:** unpack `ziplist-v1.0.0-build.tar.gz` and serve it
   statically; all list data is in the browser (localStorage), so there is no
   database to migrate.

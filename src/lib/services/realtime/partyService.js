@@ -12,9 +12,10 @@ import { LIVE_MESSAGE_TYPES } from "./liveListProtocol.js";
 const PARTYKIT_PLACEHOLDER_HOST = "ziplist.your-username.partykit.dev";
 
 function getConfiguredPartyKitHost() {
-  const host =
-    import.meta.env.PUBLIC_PARTYKIT_HOST?.trim() ||
-    import.meta.env.VITE_PARTYKIT_HOST?.trim();
+  // Vite only exposes VITE_* to the browser; the host must be a build-time
+  // VITE_PARTYKIT_HOST env var (the server-side create endpoint also reads
+  // PARTYKIT_HOST/PUBLIC_PARTYKIT_HOST).
+  const host = import.meta.env.VITE_PARTYKIT_HOST?.trim();
   if (!host || host === PARTYKIT_PLACEHOLDER_HOST) {
     return "";
   }

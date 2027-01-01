@@ -2,6 +2,11 @@
   command = "npm run build"
   publish = "build"
 
+# Pin the adapter choice in-repo: without this, losing the dashboard env var
+# silently builds an adapter-node tree and publishes the wrong shape.
+[build.environment]
+  DEPLOY_TARGET = "netlify"
+
 # Security headers for STATIC responses.
 #
 # src/hooks.server.js already sets these, but it only runs for server-rendered
