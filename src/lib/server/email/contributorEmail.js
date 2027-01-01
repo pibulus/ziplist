@@ -365,6 +365,7 @@ export async function sendContributorPassportEmail({
       method: "POST",
       headers,
       body: JSON.stringify({ ...message, attachments }),
+      signal: AbortSignal.timeout(8000),
     });
 
     if (!response.ok) {

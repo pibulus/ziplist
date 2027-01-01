@@ -116,7 +116,9 @@ export async function POST(event) {
         : generateLiveRoomId();
     const protocol = getPartyKitProtocol(host);
     const sanitizedPassword = sanitizeLivePassword(password);
-    const tier = tokenPayload ? LIVE_ROOM_TIERS.SUPPORTER : LIVE_ROOM_TIERS.FREE;
+    const tier = tokenPayload
+      ? LIVE_ROOM_TIERS.SUPPORTER
+      : LIVE_ROOM_TIERS.FREE;
     const maxTtlMs = LIVE_ROOM_TTL_MS[tier];
     const requestedTtlMs =
       lifespan === "24h"
@@ -148,6 +150,7 @@ export async function POST(event) {
           listData: sanitizedListData,
           metadata: roomMetadata,
         }),
+        signal: AbortSignal.timeout(8000),
       },
     );
 

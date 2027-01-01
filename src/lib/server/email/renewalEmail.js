@@ -107,6 +107,7 @@ export async function sendRenewalEmail({
       text: message.text,
       html: message.html,
     }),
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!response.ok) {

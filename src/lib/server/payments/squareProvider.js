@@ -68,6 +68,7 @@ export async function createSquareCheckout({ checkoutId, redirectUrl }) {
         },
         payment_note: `ZipList contributor checkout ${checkoutId}`,
       }),
+      signal: AbortSignal.timeout(8000),
     },
   );
 
