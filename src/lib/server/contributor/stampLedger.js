@@ -19,4 +19,5 @@ const ledger = createStampLedgerClient({
 
 export const grantPassportStamp = ledger.grant;
 export const movePassportStamp = ledger.move;
+export const movePassportStampDetailed = ledger.moveDetailed;
 export const readPassportStamps = ledger.read;

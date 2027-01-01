@@ -6,7 +6,7 @@ import {
   issueTokenForLicense,
   rekeyLicensePasskey,
 } from "$lib/server/contributor/licenseStore.js";
-import { movePassportStamp } from "$lib/server/contributor/stampLedger.js";
+import { movePassportStampDetailed } from "$lib/server/contributor/stampLedger.js";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 const REKEY_RATE_WINDOW_MS = 15 * 60_000;
@@ -81,12 +81,13 @@ export async function POST(event) {
       : Array.isArray(claims.stamps)
         ? claims.stamps
         : [];
-    const visaStamps = await movePassportStamp({
+    const moveResult = await movePassportStampDetailed({
       fromCodeHash: result.oldCodeHash,
       toCodeHash: result.newCodeHash,
       app: "ziplist",
       fallbackStamps: existingStamps,
     });
+    const visaStamps = moveResult.stamps;
 
     return json(
       {
@@ -97,6 +98,8 @@ export async function POST(event) {
         phrase: result.phrase,
         visaStamps,
         unchanged: Boolean(result.unchanged),
+        stampMovePending: moveResult.pending,
+        stampMoveCompleted: moveResult.completed,
       },
       { headers: NO_STORE_HEADERS },
     );
