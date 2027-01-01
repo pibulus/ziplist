@@ -27,6 +27,7 @@ import {
   sendContributorPassportEmail,
 } from "$lib/server/email/contributorEmail.js";
 import { normalizeContributorCode } from "$lib/server/contributorCodes.js";
+import { getCheckoutById } from "$lib/server/payments/paymentStore.js";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 const EMAIL_RATE_WINDOW_MS = 60_000;
@@ -77,9 +78,9 @@ export async function POST(event) {
   }
 
   try {
+    // Header-only token: never accept an ambient credential in the body.
     const rawToken =
-      event.request.headers.get("x-ziplist-contributor-token") ||
-      (typeof body?.token === "string" ? body.token.trim() : "");
+      event.request.headers.get("x-ziplist-contributor-token") || "";
     let tokenClaims = null;
     if (rawToken) {
       try {
@@ -97,6 +98,8 @@ export async function POST(event) {
     let canonicalPhrase = "";
     let licenseExpiry = "";
     let isLifetime = false;
+    let allowedRecipient = "";
+    let verifiedByPasskey = false;
 
     // 1. Authenticated Passport holder: resolve STRICTLY from tokenClaims.sub
     //    so one holder can never query or exfiltrate another holder's SS- ID.
@@ -107,6 +110,8 @@ export async function POST(event) {
         ownedLicense.status === "active" &&
         !isLicenseExpired(ownedLicense)
       ) {
+        const checkout = await getCheckoutById(ownedLicense.checkoutId);
+        allowedRecipient = checkout?.buyerEmail || "";
         const suppliedPhrase = parseFourWordPasskey(rawInput)?.phrase || "";
         if (ownedLicense.customPhrase) {
           // Unified/adopted passkeys are stored only as PBKDF2 hashes server-side:
@@ -165,6 +170,9 @@ export async function POST(event) {
       const activeLicense = await redeemLicenseByPasskey(rawInput);
       if (activeLicense?.checkoutId) {
         await clearPasskeyFailures(rawInput);
+        verifiedByPasskey = true;
+        const checkout = await getCheckoutById(activeLicense.checkoutId);
+        allowedRecipient = checkout?.buyerEmail || "";
         const parsedInput = parseFourWordPasskey(rawInput);
         isLifetime = Boolean(
           activeLicense.lifetime || activeLicense.source === "voucher",
@@ -184,6 +192,30 @@ export async function POST(event) {
       return json(
         { sent: false, error: "Unlock the Passport first before emailing it." },
         { status: 401, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    // A session token must not be turned into a passkey exfiltration tool:
+    // the Passport email only goes to the buyer address on file. A holder who
+    // proved ownership with the 4-word passkey may send it to their own inbox.
+    if (allowedRecipient) {
+      if (email.toLowerCase() !== allowedRecipient.toLowerCase()) {
+        return json(
+          {
+            sent: false,
+            error:
+              "Passport email can only go to the address this Passport was bought with.",
+          },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+    } else if (!verifiedByPasskey) {
+      return json(
+        {
+          sent: false,
+          error: "Enter your 4-word passkey to email this Passport.",
+        },
+        { status: 403, headers: NO_STORE_HEADERS },
       );
     }
 
