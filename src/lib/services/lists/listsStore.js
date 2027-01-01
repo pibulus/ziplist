@@ -1025,6 +1025,60 @@ function createListsStore() {
     ];
   }
 
+  function reopenCheckedItem(
+    existing,
+    { nowTime, tags = [], subItems = undefined } = {},
+  ) {
+    const mergedTags = normalizeTags([...(existing.tags || []), ...tags]);
+    const nextSubItems =
+      subItems !== undefined
+        ? subItems
+        : Array.isArray(existing.subItems) && existing.subItems.length > 0
+          ? existing.subItems.map((sub) => ({
+              ...sub,
+              done: false,
+              updatedAt: nowTime,
+            }))
+          : undefined;
+    const reopened = {
+      ...existing,
+      checked: false,
+      completedAt: undefined,
+      checkedAt: nowTime,
+      updatedAt: nowTime,
+      tags: mergedTags,
+    };
+    if (nextSubItems) {
+      reopened.subItems = nextSubItems;
+    } else {
+      delete reopened.subItems;
+    }
+    return reopened;
+  }
+
+  function insertItemsIntoList(
+    items,
+    incoming,
+    { afterItemId = null, position = "top" } = {},
+  ) {
+    if (afterItemId !== null) {
+      const anchorIdx = items.findIndex(
+        (item) => !item.checked && item.id === afterItemId,
+      );
+      if (anchorIdx !== -1) {
+        return [
+          ...items.slice(0, anchorIdx + 1),
+          ...incoming,
+          ...items.slice(anchorIdx + 1),
+        ];
+      }
+    }
+
+    return position === "bottom"
+      ? [...items, ...incoming]
+      : [...incoming, ...items];
+  }
+
   // Add an item to a specific list (or active list by default)
   function addItem(text, listId = null, options = {}) {
     // Tags come off the RAW text: normalizeItemText strips trailing punctuation
@@ -1044,19 +1098,59 @@ function createListsStore() {
         ...state,
         lists: state.lists.map((list) => {
           if (list.id === targetListId) {
-            const alreadyExists =
+            const dedupeKey = getItemDedupeKey(normalizedText);
+            const activeDuplicate =
               normalizedText !== "---" &&
               list.items.some(
                 (item) =>
-                  getItemDedupeKey(item.text) ===
-                  getItemDedupeKey(normalizedText),
+                  !item.checked && getItemDedupeKey(item.text) === dedupeKey,
               );
-            if (alreadyExists) {
+            if (activeDuplicate) {
               return list;
             }
 
             const nowTime = Date.now();
             const normalizedSubs = normalizeSubItems(options?.subItems);
+            const insertPosition =
+              options?.position === "top" || options?.position === "bottom"
+                ? options.position
+                : get(listPreferences).newItems;
+            const afterItemId = options?.afterItemId ?? null;
+
+            const checkedMatch =
+              normalizedText !== "---"
+                ? list.items.find(
+                    (item) =>
+                      item.checked && getItemDedupeKey(item.text) === dedupeKey,
+                  )
+                : null;
+
+            if (checkedMatch) {
+              const reopened = reopenCheckedItem(checkedMatch, {
+                nowTime,
+                tags,
+                subItems: normalizedSubs,
+              });
+              const remaining = list.items.filter(
+                (item) => item.id !== checkedMatch.id,
+              );
+              const nextItems = insertItemsIntoList(remaining, [reopened], {
+                afterItemId,
+                position: insertPosition,
+              });
+              result = createSuccessResult({
+                itemId: reopened.id,
+                addedCount: 0,
+                reopenedCount: 1,
+                message: "Back on the list.",
+              });
+              return {
+                ...list,
+                items: withCompletedLast(nextItems),
+                updatedAt: new Date(nowTime).toISOString(),
+              };
+            }
+
             const newItem = {
               id: crypto.randomUUID(),
               text: normalizedText,
@@ -1070,34 +1164,14 @@ function createListsStore() {
             result = createSuccessResult({
               itemId: newItem.id,
               addedCount: 1,
+              reopenedCount: 0,
               message: getLongListNudge(list.items.length, nextCount),
             });
 
-            const insertPosition =
-              options?.position === "top" || options?.position === "bottom"
-                ? options.position
-                : get(listPreferences).newItems;
-            const afterItemId = options?.afterItemId ?? null;
-
-            let nextItems = null;
-            if (afterItemId !== null) {
-              const anchorIdx = list.items.findIndex(
-                (item) => !item.checked && item.id === afterItemId,
-              );
-              if (anchorIdx !== -1) {
-                nextItems = [
-                  ...list.items.slice(0, anchorIdx + 1),
-                  newItem,
-                  ...list.items.slice(anchorIdx + 1),
-                ];
-              }
-            }
-            if (!nextItems) {
-              nextItems =
-                insertPosition === "bottom"
-                  ? [...list.items, newItem]
-                  : [newItem, ...list.items];
-            }
+            const nextItems = insertItemsIntoList(list.items, [newItem], {
+              afterItemId,
+              position: insertPosition,
+            });
 
             return {
               ...list,
@@ -1122,10 +1196,12 @@ function createListsStore() {
     if (!items || !items.length) {
       return createSuccessResult({
         addedCount: 0,
+        reopenedCount: 0,
         skippedCount: 0,
         truncatedItemCount: 0,
         truncatedSubCount: 0,
         addedIds: [],
+        addedTags: [],
       });
     }
 
@@ -1143,10 +1219,12 @@ function createListsStore() {
 
     let result = createSuccessResult({
       addedCount: 0,
+      reopenedCount: 0,
       skippedCount: 0,
       truncatedItemCount,
       truncatedSubCount: 0,
       addedIds: [],
+      addedTags: [],
     });
 
     update((state) => {
@@ -1155,21 +1233,30 @@ function createListsStore() {
         ...state,
         lists: state.lists.map((list) => {
           if (list.id === targetListId) {
-            const existingTexts = new Set(
-              list.items.map((item) => getItemDedupeKey(item.text)),
-            );
+            const activeKeys = new Set();
+            const checkedByKey = new Map();
+            for (const item of list.items) {
+              const key = getItemDedupeKey(item.text);
+              if (item.checked) {
+                if (!checkedByKey.has(key)) checkedByKey.set(key, item);
+              } else {
+                activeKeys.add(key);
+              }
+            }
             // Accepts plain strings (speech path) or {text, checked} objects
             // (pasted text, which can carry ticked items). Hardcoding
             // checked:false meant a copy-then-paste round trip silently lost
             // everything the user had already ticked off.
             const vocab = getAllTags();
             let truncatedSubCount = 0;
-            const dedupedEntries = cappedInput
+            const parsedEntries = cappedInput
               .map((entry) => {
                 const raw = typeof entry === "string" ? entry : entry?.text;
                 const { text: bodyText, tags } = extractTags(raw, vocab);
                 const rawSubArr =
-                  typeof entry === "object" && entry && Array.isArray(entry.subItems)
+                  typeof entry === "object" &&
+                  entry &&
+                  Array.isArray(entry.subItems)
                     ? entry.subItems
                     : null;
                 if (rawSubArr && rawSubArr.length > 25) {
@@ -1186,84 +1273,135 @@ function createListsStore() {
                   subItems,
                 };
               })
-              .filter((entry) => entry.text.length > 0)
-              .filter((entry) => {
-                if (entry.text === "---") return true;
-                const key = getItemDedupeKey(entry.text);
-                if (existingTexts.has(key)) {
-                  return false;
-                }
-                existingTexts.add(key);
-                return true;
-              });
+              .filter((entry) => entry.text.length > 0);
 
             const stamp = Date.now();
-            const newItems = dedupedEntries.map((entry, index) => {
+            const landedItems = [];
+            const addedIds = [];
+            const reopenedIds = new Set();
+            const landedTags = new Set();
+            let addedCount = 0;
+            let reopenedCount = 0;
+            let skippedCount = 0;
+
+            parsedEntries.forEach((entry, index) => {
+              const nowTime = stamp + index;
+              if (entry.text === "---") {
+                const newDivider = {
+                  id: crypto.randomUUID(),
+                  text: entry.text,
+                  checked: entry.checked,
+                  tags: entry.tags ?? [],
+                  order: list.items.length + landedItems.length,
+                  addedAt: nowTime,
+                  updatedAt: nowTime,
+                };
+                landedItems.push(newDivider);
+                addedIds.push(newDivider.id);
+                addedCount += 1;
+                return;
+              }
+
+              const key = getItemDedupeKey(entry.text);
+              if (activeKeys.has(key)) {
+                skippedCount += 1;
+                return;
+              }
+
+              const checkedMatch = checkedByKey.get(key);
+              if (checkedMatch) {
+                if (entry.checked) {
+                  skippedCount += 1;
+                  return;
+                }
+                checkedByKey.delete(key);
+                activeKeys.add(key);
+                const reopened = reopenCheckedItem(checkedMatch, {
+                  nowTime,
+                  tags: entry.tags ?? [],
+                  subItems: entry.subItems,
+                });
+                landedItems.push(reopened);
+                reopenedIds.add(reopened.id);
+                reopenedCount += 1;
+                for (const tag of reopened.tags || []) landedTags.add(tag);
+                return;
+              }
+
+              activeKeys.add(key);
               const base = {
                 id: crypto.randomUUID(),
                 text: entry.text,
                 checked: entry.checked,
                 tags: entry.tags ?? [],
                 ...(entry.subItems ? { subItems: entry.subItems } : {}),
-                order: list.items.length + index, // Add order field to maintain sort order
-                addedAt: stamp + index, // entry-date sort key (index keeps batch order)
-                updatedAt: stamp + index,
+                order: list.items.length + landedItems.length,
+                addedAt: nowTime, // entry-date sort key (index keeps batch order)
+                updatedAt: nowTime,
               };
-              return entry.subItems ? reconcileSubItemCheckState(base) : base;
+              const created = entry.subItems
+                ? reconcileSubItemCheckState(base)
+                : base;
+              landedItems.push(created);
+              addedIds.push(created.id);
+              addedCount += 1;
+              for (const tag of created.tags || []) landedTags.add(tag);
             });
 
-            if (newItems.length === 0) {
-              result = createLimitResult(
-                "Those items are already here.",
-                "duplicate",
-              );
+            if (landedItems.length === 0) {
+              result = {
+                ...createLimitResult(
+                  "Those items are already here.",
+                  "duplicate",
+                ),
+                addedCount: 0,
+                reopenedCount: 0,
+                skippedCount,
+                truncatedItemCount,
+                truncatedSubCount,
+                addedIds: [],
+                addedTags: [],
+              };
               return list;
             }
 
-            const requestedCount = cappedInput.length;
-            const skippedCount = Math.max(0, requestedCount - newItems.length);
-            const nextCount = list.items.length + newItems.length;
+            const remainingItems =
+              reopenedIds.size > 0
+                ? list.items.filter((item) => !reopenedIds.has(item.id))
+                : list.items;
+            const nextCount = remainingItems.length + landedItems.length;
             const longListMessage = getLongListNudge(
               list.items.length,
               nextCount,
             );
             result = createSuccessResult({
-              addedCount: newItems.length,
+              addedCount,
+              reopenedCount,
               skippedCount,
               truncatedItemCount,
               truncatedSubCount,
-              addedIds: newItems.map((i) => i.id),
+              addedIds,
+              addedTags: [...landedTags],
               message:
                 longListMessage ||
-                (skippedCount > 0
-                  ? `Added ${newItems.length}. Skipped ${skippedCount} duplicate ${skippedCount === 1 ? "item" : "items"}.`
+                (skippedCount > 0 && addedCount + reopenedCount > 0
+                  ? `Added ${addedCount + reopenedCount}. Skipped ${skippedCount} duplicate ${skippedCount === 1 ? "item" : "items"}.`
                   : ""),
             });
 
-            let combined = null;
-            if (afterItemId !== null) {
-              const anchorIdx = list.items.findIndex(
-                (item) => !item.checked && item.id === afterItemId,
-              );
-              if (anchorIdx !== -1) {
-                combined = [
-                  ...list.items.slice(0, anchorIdx + 1),
-                  ...newItems,
-                  ...list.items.slice(anchorIdx + 1),
-                ];
-              }
-            }
-            if (!combined) {
-              combined =
-                get(listPreferences).newItems === "bottom"
-                  ? [...list.items, ...newItems]
-                  : [...newItems, ...list.items];
-            }
+            const insertPosition =
+              options?.position === "top" || options?.position === "bottom"
+                ? options.position
+                : get(listPreferences).newItems;
+            const combined = insertItemsIntoList(remainingItems, landedItems, {
+              afterItemId,
+              position: insertPosition,
+            });
 
             return {
               ...list,
               items: withCompletedLast(combined),
-              updatedAt: new Date(stamp + newItems.length).toISOString(),
+              updatedAt: new Date(stamp + landedItems.length).toISOString(),
             };
           }
           return list;
@@ -1271,7 +1409,7 @@ function createListsStore() {
       };
     });
 
-    if (result.ok && result.addedCount > 0) {
+    if (result.ok && (result.addedCount > 0 || result.reopenedCount > 0)) {
       persistCriticalChange();
     }
 
@@ -1411,7 +1549,8 @@ function createListsStore() {
           const nowIso = new Date(nowMs).toISOString();
 
           const nextItems = list.items.map((item) => {
-            if (item.id !== itemId || !Array.isArray(item.subItems)) return item;
+            if (item.id !== itemId || !Array.isArray(item.subItems))
+              return item;
             let foundSub = false;
             const nextSubs = item.subItems.map((sub) => {
               if (sub.id !== subItemId) return sub;
@@ -1485,8 +1624,11 @@ function createListsStore() {
           const nowIso = new Date(nowMs).toISOString();
           let changed = false;
           const nextItems = list.items.map((item) => {
-            if (item.id !== itemId || !Array.isArray(item.subItems)) return item;
-            const nextSubs = item.subItems.filter((sub) => sub.id !== subItemId);
+            if (item.id !== itemId || !Array.isArray(item.subItems))
+              return item;
+            const nextSubs = item.subItems.filter(
+              (sub) => sub.id !== subItemId,
+            );
             if (nextSubs.length === item.subItems.length) return item;
             changed = true;
             removed = true;
@@ -1572,7 +1714,9 @@ function createListsStore() {
             id: crypto.randomUUID(),
             text: targetSub.text,
             checked: Boolean(targetSub.done),
-            ...(targetSub.done ? { completedAt: nowIso, checkedAt: nowMs } : {}),
+            ...(targetSub.done
+              ? { completedAt: nowIso, checkedAt: nowMs }
+              : {}),
             tags: [],
             addedAt: nowMs,
             updatedAt: nowMs,

@@ -32,6 +32,8 @@
 
   onDestroy(() => {
     if (tapTimer) clearTimeout(tapTimer);
+    if (holdTimer) clearTimeout(holdTimer);
+    if (swallowTimer) clearTimeout(swallowTimer);
   });
 
   /** Legacy body / base SVG layer. Optional — does NOT theme-recolor. */
@@ -67,19 +69,29 @@
   $: useLegacyImg = !!baseSrc;
 
   let holdTimer = null;
+  let swallowTimer = null;
   let isHolding = false;
+  let swallowNextClick = false;
 
   function handlePointerDown(event) {
     if (!interactive) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
     isHolding = false;
+    swallowNextClick = false;
+    if (swallowTimer) {
+      clearTimeout(swallowTimer);
+      swallowTimer = null;
+    }
     if (holdTimer) clearTimeout(holdTimer);
     holdTimer = setTimeout(() => {
+      holdTimer = null;
       isHolding = true;
+      swallowNextClick = true;
       dispatch("holdstart", event);
     }, 250);
   }
 
-  function handlePointerUp(event) {
+  function finishHold(event) {
     if (!interactive) return;
     if (holdTimer) {
       clearTimeout(holdTimer);
@@ -88,25 +100,31 @@
     if (isHolding) {
       isHolding = false;
       dispatch("holdend", event);
+      if (swallowTimer) clearTimeout(swallowTimer);
+      swallowTimer = setTimeout(() => {
+        swallowNextClick = false;
+        swallowTimer = null;
+      }, 350);
     }
   }
 
+  function handlePointerUp(event) {
+    finishHold(event);
+  }
+
   function handlePointerCancel(event) {
-    if (!interactive) return;
-    if (holdTimer) {
-      clearTimeout(holdTimer);
-      holdTimer = null;
-    }
-    if (isHolding) {
-      isHolding = false;
-      dispatch("holdend", event);
-    }
+    finishHold(event);
   }
 
   function handleClick(event) {
     if (!interactive) return;
-    if (isHolding) {
+    if (swallowNextClick || isHolding) {
+      swallowNextClick = false;
       isHolding = false;
+      if (swallowTimer) {
+        clearTimeout(swallowTimer);
+        swallowTimer = null;
+      }
       return;
     }
     // Restartable squish: drop the class for a frame so rapid taps re-fire.

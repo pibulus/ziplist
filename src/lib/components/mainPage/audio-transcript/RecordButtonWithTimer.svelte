@@ -6,10 +6,7 @@
     getRandomFromArray,
     COPY_MESSAGES,
   } from "$lib/constants";
-  import {
-    activeList,
-    activeListItems,
-  } from "$lib/services/lists/listsStore";
+  import { activeList, activeListItems } from "$lib/services/lists/listsStore";
   import {
     getWaveformSnapshot,
     uiActions,
@@ -54,11 +51,7 @@
 
   $: activeAccentColor = $activeList?.primaryColor || "";
   $: activePillToast =
-    !compact &&
-    !recording &&
-    !transcribing &&
-    $activeToast &&
-    !$dialogOpen
+    !compact && !recording && !transcribing && $activeToast && !$dialogOpen
       ? $activeToast
       : null;
 
@@ -96,9 +89,18 @@
     }
 
     const data = getWaveformSnapshot();
-    if (data && data.length >= 6) {
+    if (data && data.length >= 20) {
+      // Sample human voice frequency bands (~375Hz–7.5kHz) instead of splitting
+      // all 64 bins into thirds (which left bars 2 & 3 reading ultrasonic air).
+      meterTarget[0] = Math.min(1, Math.max(0.2, bandAvg(data, 1, 5) / 135));
+      meterTarget[1] = Math.min(1, Math.max(0.28, bandAvg(data, 5, 11) / 115));
+      meterTarget[2] = Math.min(1, Math.max(0.2, bandAvg(data, 11, 20) / 95));
+    } else if (data && data.length >= 6) {
       const third = Math.max(1, Math.floor(data.length / 3));
-      meterTarget[0] = Math.min(1, Math.max(0.2, bandAvg(data, 0, third) / 110));
+      meterTarget[0] = Math.min(
+        1,
+        Math.max(0.2, bandAvg(data, 0, third) / 110),
+      );
       meterTarget[1] = Math.min(
         1,
         Math.max(0.28, bandAvg(data, third, third * 2) / 95),
@@ -188,6 +190,7 @@
     if (unsubscribeItems) unsubscribeItems();
     clearPressAnimationTimeout();
     clearHoldTimer();
+    clearSwallowTimer();
   });
 
   function clearPressAnimationTimeout() {
@@ -320,6 +323,7 @@
   // fires holdend (parent stops).
   const HOLD_MS = 250;
   let holdTimer = null;
+  let swallowTimer = null;
   let holdActive = false;
   let swallowNextClick = false;
 
@@ -330,10 +334,20 @@
     }
   }
 
+  function clearSwallowTimer() {
+    if (swallowTimer) {
+      clearTimeout(swallowTimer);
+      swallowTimer = null;
+    }
+  }
+
   function handlePointerDown(event) {
     dispatch("preload");
     if (disabled || transcribing) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    // A fresh press means any previous un-consumed click suppression is stale.
+    swallowNextClick = false;
+    clearSwallowTimer();
     if (activePillToast) {
       dismissToast();
     }
@@ -359,12 +373,20 @@
     if (holdActive) {
       holdActive = false;
       dispatch("holdend");
+      // If pointerup/pointercancel doesn't synthesize a click (e.g. finger
+      // drifted), clear swallowNextClick shortly so the NEXT tap isn't eaten.
+      clearSwallowTimer();
+      swallowTimer = setTimeout(() => {
+        swallowNextClick = false;
+        swallowTimer = null;
+      }, 350);
     }
   }
 
   function handleDiscard(event) {
     event?.stopPropagation?.();
     clearHoldTimer();
+    clearSwallowTimer();
     holdActive = false;
     swallowNextClick = false;
     dispatch("discard");

@@ -142,6 +142,8 @@
   let draftItemText = "";
   let draftInputNode = null;
   let draftAfterItemId = null;
+  let draftPosition = "bottom";
+  let lastRejectedDraftText = "";
   let isCommittingDraft = false;
   let editingListName = false;
   let editedListName = "";
@@ -261,7 +263,8 @@
     if (res.parentAutoCompleted) {
       markRecentlyToggled(itemId);
       markItemSettling(itemId);
-      soundService.check?.({ force: true }) || soundService.add({ force: true });
+      soundService.check?.({ force: true }) ||
+        soundService.add({ force: true });
       hapticService.notification("success");
       if (isLive) liveListsService.broadcastItemChecked(list.id, itemId);
       void celebrate("item", getConfettiOrigin(event));
@@ -409,6 +412,8 @@
       draftItemActive = false;
       draftItemText = "";
       draftAfterItemId = null;
+      draftPosition = "bottom";
+      lastRejectedDraftText = "";
       editingItemId = null;
       editedItemText = "";
       movingItemId = null;
@@ -488,6 +493,7 @@
     if (typeof window !== "undefined") {
       window.addEventListener("ziplist-list-notice", handleListNotice);
       window.addEventListener("ziplist-list-deleted", handleListDeleted);
+      window.addEventListener("ziplist-items-landed", handleVoiceItemsLanded);
       window.addEventListener("ziplist-heart", handleRemoteHeart);
       window.addEventListener("ziplist-item-checked", handleRemoteItemChecked);
       window.addEventListener("keydown", handleGlobalKeyDown);
@@ -549,6 +555,10 @@
     if (typeof window !== "undefined") {
       window.removeEventListener("ziplist-list-notice", handleListNotice);
       window.removeEventListener("ziplist-list-deleted", handleListDeleted);
+      window.removeEventListener(
+        "ziplist-items-landed",
+        handleVoiceItemsLanded,
+      );
       window.removeEventListener("ziplist-heart", handleRemoteHeart);
       window.removeEventListener(
         "ziplist-item-checked",
@@ -727,7 +737,24 @@
 
   function handleListNotice(event) {
     if (!event.detail?.message) return;
+    // Carousel keeps adjacent slides mounted; only the target/active slide
+    // should forward window-level list notices into the single toast slot.
+    const targetId = event.detail?.listId || get(listsStore).activeListId;
+    if (targetId && targetId !== list.id) return;
     showListStatus(event.detail.message, !!event.detail.success);
+  }
+
+  function handleVoiceItemsLanded(event) {
+    if (!activeTagFilter) return;
+    const detail = event?.detail || {};
+    const targetId = detail.targetListId || get(listsStore).activeListId;
+    if (targetId !== list.id) return;
+    const landedCount = (detail.addedCount || 0) + (detail.reopenedCount || 0);
+    if (landedCount < 1) return;
+    const landedTags = Array.isArray(detail.addedTags) ? detail.addedTags : [];
+    if (!landedTags.includes(activeTagFilter)) {
+      activeTagFilter = null;
+    }
   }
 
   function handleListDeleted(event) {
@@ -783,7 +810,10 @@
     if (!liveFeatureAvailable) {
       showListStatus("Live collaboration is not configured right now");
       soundService.locked();
-      return { ok: false, error: "Live collaboration is unavailable right now." };
+      return {
+        ok: false,
+        error: "Live collaboration is unavailable right now.",
+      };
     }
 
     const maxLiveLists = $isContributor
@@ -956,10 +986,8 @@
           isDraft: false,
           item,
           step,
-          isSection:
-            unchecked && (/^##\s*/.test(text) || trimmed === "---"),
-          isPureDivider:
-            unchecked && (trimmed === "##" || trimmed === "---"),
+          isSection: unchecked && (/^##\s*/.test(text) || trimmed === "---"),
+          isPureDivider: unchecked && (trimmed === "##" || trimmed === "---"),
           isPortal: unchecked && /^(\u2192|->)\s+/.test(text),
         };
       }
@@ -2240,7 +2268,7 @@
     const result = items.length
       ? listsService.addItems(items, list.id, { fromPaste: true })
       : null;
-    const added = result?.addedCount ?? 0;
+    const added = (result?.addedCount ?? 0) + (result?.reopenedCount ?? 0);
     const cappedItems = result?.truncatedItemCount ?? 0;
     const cappedSubs = result?.truncatedSubCount ?? 0;
     const capNote =
@@ -2291,7 +2319,9 @@
         const addResult = listsService.addItems(result.items, list.id, {
           fromPaste: true,
         });
-        const added = addResult?.addedCount ?? result.items.length;
+        const added =
+          (addResult?.addedCount ?? result.items.length) +
+          (addResult?.reopenedCount ?? 0);
 
         pasteText = "";
         closeManageMenu();
@@ -2311,11 +2341,7 @@
       }
     } catch (err) {
       console.warn("Smart split fallback:", err);
-      showListStatus(
-        "Smart split unavailable · added as lines",
-        false,
-        2800,
-      );
+      showListStatus("Smart split unavailable · added as lines", false, 2800);
       return pasteItemsIn(sourceText);
     }
   }
@@ -2378,7 +2404,8 @@
       fromPaste: true,
       afterItemId: anchorId,
     });
-    const addedCount = addResult?.addedCount ?? 0;
+    const addedCount =
+      (addResult?.addedCount ?? 0) + (addResult?.reopenedCount ?? 0);
 
     if (addedCount < 1) {
       showListStatus("Those were already on the list", false, 2400);
@@ -3019,7 +3046,11 @@
       if (hadText && currentId !== null) {
         void startDraftItem({ afterItemId: currentId });
       }
-    } else if (event.key === "Tab" && !event.shiftKey && editingItemId !== null) {
+    } else if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      editingItemId !== null
+    ) {
       const targetItem = list.items.find((i) => i.id === editingItemId);
       if (targetItem && isCheckableItem(targetItem)) {
         event.preventDefault();
@@ -3477,10 +3508,13 @@
     if (!pullTracking) return;
     const commits = pullArmed;
     resetPullState();
-    if (commits) startDraftItem();
+    if (commits) startDraftItem({ position: "top" });
   }
 
-  async function startDraftItem({ afterItemId = null } = {}) {
+  async function startDraftItem({
+    afterItemId = null,
+    position = "bottom",
+  } = {}) {
     hapticService.selection();
     soundService.select();
     clearItemFocus();
@@ -3488,6 +3522,8 @@
     editingItemId = null;
     editedItemText = "";
     draftAfterItemId = afterItemId;
+    draftPosition = afterItemId !== null ? "bottom" : position;
+    lastRejectedDraftText = "";
     draftItemActive = true;
     draftItemText = "";
     broadcastDraftActivity({ text: "", mode: "typing" });
@@ -3519,43 +3555,77 @@
       rawTrimmed.endsWith(":") &&
       !/^(?:##|→|->)/.test(rawTrimmed) &&
       !/https?:\/\/$/i.test(rawTrimmed);
-    const inlineNested = !isColonParent ? parseParentWithSteps(rawTrimmed) : null;
+    const inlineNested = !isColonParent
+      ? parseParentWithSteps(rawTrimmed)
+      : null;
     const cleanedCandidate = isColonParent
       ? rawTrimmed.slice(0, -1).trim()
       : inlineNested
         ? inlineNested.text
         : rawTrimmed;
-    const newText = /^(?:##|\u2192|->)\s*$/.test(cleanedCandidate)
+    let newText = /^(?:##|\u2192|->)\s*$/.test(cleanedCandidate)
       ? ""
       : cleanedCandidate;
+
+    // While viewing a #tag filter, carry the active tag onto plain manual
+    // entries so the item lands visibly in view instead of disappearing.
+    if (
+      newText &&
+      activeTagFilter &&
+      newText !== "---" &&
+      !/^(?:##|\u2192|->)\s*/.test(newText) &&
+      !/(?:^|\s)#[\p{L}\p{N}_-]+/u.test(newText)
+    ) {
+      newText = `${newText} #${activeTagFilter}`;
+    }
+
     let didAdd = false;
 
     isCommittingDraft = true;
     try {
       if (newText) {
+        // Avoid blasting a second duplicate toast on blur right after Enter
+        // already told the user for the exact same unchanged text.
+        if (fromBlur && rawTrimmed === lastRejectedDraftText) {
+          lastRejectedDraftText = "";
+          draftItemActive = false;
+          draftAfterItemId = null;
+          draftPosition = "bottom";
+          draftItemText = "";
+          clearDraftActivity();
+          return false;
+        }
+
         const result = listsService.addItem(newText, list.id, {
           afterItemId: draftAfterItemId,
-          position: "bottom",
+          position: draftPosition,
           ...(inlineNested ? { subItems: inlineNested.subItems } : {}),
         });
         if (!result?.ok) {
+          lastRejectedDraftText = rawTrimmed;
           showListStatus(result?.message || "That item needs one more try.");
           hapticService.notification("warning");
           soundService.locked();
           if (!keepAdding) {
             draftItemActive = false;
             draftAfterItemId = null;
+            draftPosition = "bottom";
             draftItemText = "";
             clearDraftActivity();
           }
           return false;
         }
 
+        lastRejectedDraftText = "";
         if (result.message) {
           showListStatus(result.message, true);
         }
-        if (draftAfterItemId !== null && result.itemId) {
+        if (
+          (draftAfterItemId !== null || draftPosition === "top") &&
+          result.itemId
+        ) {
           draftAfterItemId = result.itemId;
+          draftPosition = "bottom";
         }
         soundService.add({ force: true });
         didAdd = true;
@@ -3566,6 +3636,7 @@
         if (isColonParent && result.itemId) {
           draftItemActive = false;
           draftAfterItemId = null;
+          draftPosition = "bottom";
           draftItemText = "";
           clearDraftActivity();
           if (!fromBlur) {
@@ -3600,6 +3671,7 @@
 
       draftItemActive = false;
       draftAfterItemId = null;
+      draftPosition = "bottom";
       draftItemText = "";
       clearDraftActivity();
       return didAdd;
@@ -3611,6 +3683,8 @@
   function cancelDraftItem() {
     draftItemActive = false;
     draftAfterItemId = null;
+    draftPosition = "bottom";
+    lastRejectedDraftText = "";
     draftItemText = "";
     clearDraftActivity();
     hapticService.selection();
@@ -3623,7 +3697,9 @@
       // Tab inside the new-item composer nests the draft into the checkable
       // card directly above (hard-capped at 1 level deep).
       const anchor = draftAfterItemId
-        ? activeItems.find((i) => i.id === draftAfterItemId && isCheckableItem(i))
+        ? activeItems.find(
+            (i) => i.id === draftAfterItemId && isCheckableItem(i),
+          )
         : [...activeItems].reverse().find((i) => isCheckableItem(i));
       if (anchor) {
         event.preventDefault();
@@ -3698,7 +3774,8 @@
      items. -->
 <section
   class="zl-card"
-  style="--zl-item-accent: {list.primaryColor || '#62c9e8'}; --list-primary: {list.primaryColor || '#62c9e8'};"
+  style="--zl-item-accent: {list.primaryColor ||
+    '#62c9e8'}; --list-primary: {list.primaryColor || '#62c9e8'};"
   aria-labelledby="list-title-{list.id || 'active'}"
 >
   <span id="list-title-{list.id || 'active'}" class="zl-visually-hidden">
@@ -4324,67 +4401,15 @@
         </div>
 
         <div class="zl-pull-content">
-      {#if list.items.length > 0 || draftItemActive || remoteDrafts.length > 0 || remoteVoices.length > 0}
-        <ul
-          class="zl-list"
-          role="list"
-          aria-label={`${list.name || "List"} items`}
-          in:fade={{ duration: 200 }}
-        >
-          {#each renderedActiveEntries as entry (entry.id)}
-            {@const item = entry.item}
-            {@const itemPortalColor = item ? resolvePortalColor(item) : ""}
-            <li
-              class="zl-item"
-              style="--zl-item-step: {entry.step}{itemPortalColor
-                ? `; --portal-colour: ${itemPortalColor}`
-                : ''}"
-              class:zl-draft-item={entry.isDraft}
-              class:checked={Boolean(item?.checked)}
-              class:section-divider={entry.isSection}
-              class:pure-divider={entry.isPureDivider}
-              class:portal-item={entry.isPortal}
-              class:editing={entry.isDraft || editingItemId === item?.id}
-              class:dragging={!entry.isDraft && draggedItemId === item?.id}
-              class:drag-over={!entry.isDraft && dragOverItemId === item?.id}
-              class:drag-over-after={!entry.isDraft &&
-                dragOverItemId === item?.id &&
-                dragOverPosition === "after"}
-              class:just-edited={Boolean(
-                item && recentlyEditedItems.has(item.id),
-              )}
-              class:fate-picked={!entry.isDraft &&
-                fatePickedItemId === item?.id &&
-                !fatePickedSubItemId}
-              class:is-unzipped={!entry.isDraft && Boolean(item && expandedIds.has(item.id))}
-              class:settling={Boolean(item && settlingItemIds.has(item.id))}
-              class:touch-placeholder={!entry.isDraft &&
-                touchDragItemId === item?.id}
-              draggable={Boolean(
-                item &&
-                !item.checked &&
-                editingItemId !== item.id &&
-                !touchDragItemId,
-              )}
-              on:touchstart={(e) => item && handleRowTouchStart(e, item)}
-              on:dragstart={(e) => item && handleDragStart(e, item.id)}
-              on:dragend={handleDragEnd}
-              on:dragover={(e) => item && handleDragOver(e, item.id)}
-              on:drop={(e) => item && handleDrop(e, item.id)}
-              animate:flip={{
-                duration: touchDragItemId ? 220 : 260,
-                easing: quintOut,
-              }}
-              in:itemIn={{ id: entry.id }}
-              out:itemOut={{ id: entry.id }}
-              aria-grabbed={item ? getItemGrabbedState(item.id) : undefined}
-              aria-dropeffect={item ? "move" : undefined}
-              role="listitem"
-              use:registerItemNode={item ? item.id : null}
+          {#if list.items.length > 0 || draftItemActive || remoteDrafts.length > 0 || remoteVoices.length > 0}
+            <ul
+              class="zl-list"
+              role="list"
+              aria-label={`${list.name || "List"} items`}
+              in:fade={{ duration: 200 }}
             >
-              {#if entry.isDraft}
+              {#if draftItemActive && !inlineDraftAnchorId && draftPosition === "top"}
                 <DraftItemRow
-                  bare
                   listId={list.id}
                   bind:draftItemText
                   bind:inputNode={draftInputNode}
@@ -4397,247 +4422,318 @@
                   {suggestedTags}
                   {moveTargets}
                 />
-              {:else}
-                <ListItemBody
+              {/if}
+              {#each renderedActiveEntries as entry (entry.id)}
+                {@const item = entry.item}
+                {@const itemPortalColor = item ? resolvePortalColor(item) : ""}
+                <li
+                  class="zl-item"
+                  style="--zl-item-step: {entry.step}{itemPortalColor
+                    ? `; --portal-colour: ${itemPortalColor}`
+                    : ''}"
+                  class:zl-draft-item={entry.isDraft}
+                  class:checked={Boolean(item?.checked)}
+                  class:section-divider={entry.isSection}
+                  class:pure-divider={entry.isPureDivider}
+                  class:portal-item={entry.isPortal}
+                  class:editing={entry.isDraft || editingItemId === item?.id}
+                  class:dragging={!entry.isDraft && draggedItemId === item?.id}
+                  class:drag-over={!entry.isDraft &&
+                    dragOverItemId === item?.id}
+                  class:drag-over-after={!entry.isDraft &&
+                    dragOverItemId === item?.id &&
+                    dragOverPosition === "after"}
+                  class:just-edited={Boolean(
+                    item && recentlyEditedItems.has(item.id),
+                  )}
+                  class:fate-picked={!entry.isDraft &&
+                    fatePickedItemId === item?.id &&
+                    !fatePickedSubItemId}
+                  class:is-unzipped={!entry.isDraft &&
+                    Boolean(item && expandedIds.has(item.id))}
+                  class:settling={Boolean(item && settlingItemIds.has(item.id))}
+                  class:touch-placeholder={!entry.isDraft &&
+                    touchDragItemId === item?.id}
+                  draggable={Boolean(
+                    item &&
+                    !item.checked &&
+                    editingItemId !== item.id &&
+                    !touchDragItemId,
+                  )}
+                  on:touchstart={(e) => item && handleRowTouchStart(e, item)}
+                  on:dragstart={(e) => item && handleDragStart(e, item.id)}
+                  on:dragend={handleDragEnd}
+                  on:dragover={(e) => item && handleDragOver(e, item.id)}
+                  on:drop={(e) => item && handleDrop(e, item.id)}
+                  animate:flip={{
+                    duration: touchDragItemId ? 220 : 260,
+                    easing: quintOut,
+                  }}
+                  in:itemIn={{ id: entry.id }}
+                  out:itemOut={{ id: entry.id }}
+                  aria-grabbed={item ? getItemGrabbedState(item.id) : undefined}
+                  aria-dropeffect={item ? "move" : undefined}
+                  role="listitem"
+                  use:registerItemNode={item ? item.id : null}
+                >
+                  {#if entry.isDraft}
+                    <DraftItemRow
+                      bare
+                      listId={list.id}
+                      bind:draftItemText
+                      bind:inputNode={draftInputNode}
+                      staggerDelay={0}
+                      onSaveDraft={saveDraftItem}
+                      onDraftKeyDown={handleDraftItemKeyDown}
+                      onTyping={handleDraftTyping}
+                      onCancelDraft={cancelDraftItem}
+                      onDraftPaste={handleDraftPaste}
+                      {suggestedTags}
+                      {moveTargets}
+                    />
+                  {:else}
+                    <ListItemBody
+                      listId={list.id}
+                      {item}
+                      isEditing={editingItemId === item.id}
+                      bind:editedItemText
+                      showDropIndicator={dragOverItemId === item.id}
+                      {dragOverPosition}
+                      activeItemsCount={activeItems.length}
+                      isTouchActive={touchDragItemId === item.id}
+                      isSettling={settlingItemIds.has(item.id)}
+                      currentListName={list.name || ""}
+                      onToggle={toggleItem}
+                      onPressCheckbox={pressCheckbox}
+                      onStartEdit={startEditingItem}
+                      onSaveEdit={saveItemEdit}
+                      onEditKeyDown={handleEditItemKeyDown}
+                      onTyping={handleEditTyping}
+                      onReorderKeyDown={handleReorderKeyDown}
+                      onTouchGrabStart={handleTouchGrabStart}
+                      onDelete={deleteItem}
+                      remoteFocus={remoteFocusByItem.get(item.id) || null}
+                      checkedBloom={checkedBlooms.get(item.id) || null}
+                      {moveTargets}
+                      isMoving={movingItemId === item.id}
+                      onRequestMove={requestMove}
+                      onMoveTo={moveItemToList}
+                      onNavigateToPortal={handlePortalClick}
+                      onFilterTag={toggleActiveTagFilter}
+                      {activeTagFilter}
+                      isExpanded={expandedIds.has(item.id)}
+                      bind:subDraftText={subDraftTexts[item.id]}
+                      focusSubInputKey={subFocusKeys[item.id] || 0}
+                      subPulseKey={subPulseKeys[item.id] || 0}
+                      fatePickedSubItemId={fatePickedItemId === item.id
+                        ? fatePickedSubItemId
+                        : null}
+                      onToggleExpand={toggleExpandItem}
+                      onStartAddStep={handleStartAddStep}
+                      onAddSubItem={handleAddSubItem}
+                      onToggleSubItem={handleToggleSubItem}
+                      onRemoveSubItem={handleRemoveSubItem}
+                      onPromoteSubItem={handlePromoteSubItem}
+                      onPromoteSubDraft={handlePromoteSubDraft}
+                      onCancelSubDraft={handleCancelSubDraft}
+                    />
+                  {/if}
+                </li>
+              {/each}
+
+              {#each remoteVoices as activity, index (activity.id)}
+                <LiveActivityRow
+                  {activity}
+                  type="voice"
+                  staggerDelay={getStaggerDelay(
+                    renderedActiveItems.length + index,
+                  )}
+                />
+              {/each}
+
+              {#each remoteDrafts as activity, index (activity.id)}
+                <LiveActivityRow
+                  {activity}
+                  type="draft"
+                  staggerDelay={getStaggerDelay(
+                    renderedActiveItems.length + remoteVoices.length + index,
+                  )}
+                />
+              {/each}
+
+              {#if draftItemActive && !inlineDraftAnchorId && draftPosition !== "top"}
+                <DraftItemRow
                   listId={list.id}
-                  {item}
-                  isEditing={editingItemId === item.id}
-                  bind:editedItemText
-                  showDropIndicator={dragOverItemId === item.id}
-                  {dragOverPosition}
-                  activeItemsCount={activeItems.length}
-                  isTouchActive={touchDragItemId === item.id}
-                  isSettling={settlingItemIds.has(item.id)}
-                  currentListName={list.name || ""}
-                  onToggle={toggleItem}
-                  onPressCheckbox={pressCheckbox}
-                  onStartEdit={startEditingItem}
-                  onSaveEdit={saveItemEdit}
-                  onEditKeyDown={handleEditItemKeyDown}
-                  onTyping={handleEditTyping}
-                  onReorderKeyDown={handleReorderKeyDown}
-                  onTouchGrabStart={handleTouchGrabStart}
-                  onDelete={deleteItem}
-                  remoteFocus={remoteFocusByItem.get(item.id) || null}
-                  checkedBloom={checkedBlooms.get(item.id) || null}
+                  bind:draftItemText
+                  bind:inputNode={draftInputNode}
+                  staggerDelay={0}
+                  onSaveDraft={saveDraftItem}
+                  onDraftKeyDown={handleDraftItemKeyDown}
+                  onTyping={handleDraftTyping}
+                  onCancelDraft={cancelDraftItem}
+                  onDraftPaste={handleDraftPaste}
+                  {suggestedTags}
                   {moveTargets}
-                  isMoving={movingItemId === item.id}
-                  onRequestMove={requestMove}
-                  onMoveTo={moveItemToList}
-                  onNavigateToPortal={handlePortalClick}
-                  onFilterTag={toggleActiveTagFilter}
-                  {activeTagFilter}
-                  isExpanded={expandedIds.has(item.id)}
-                  bind:subDraftText={subDraftTexts[item.id]}
-                  focusSubInputKey={subFocusKeys[item.id] || 0}
-                  subPulseKey={subPulseKeys[item.id] || 0}
-                  fatePickedSubItemId={fatePickedItemId === item.id
-                    ? fatePickedSubItemId
-                    : null}
-                  onToggleExpand={toggleExpandItem}
-                  onStartAddStep={handleStartAddStep}
-                  onAddSubItem={handleAddSubItem}
-                  onToggleSubItem={handleToggleSubItem}
-                  onRemoveSubItem={handleRemoveSubItem}
-                  onPromoteSubItem={handlePromoteSubItem}
-                  onPromoteSubDraft={handlePromoteSubDraft}
-                  onCancelSubDraft={handleCancelSubDraft}
+                />
+              {:else if !draftItemActive}
+                <li
+                  class="zl-add-row"
+                  role="listitem"
+                  on:dragover={(e) => {
+                    if (!draggedItemId || activeItems.length === 0) return;
+                    const lastActive = activeItems[activeItems.length - 1];
+                    if (draggedItemId === lastActive.id) return;
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                    if (
+                      dragOverItemId !== lastActive.id ||
+                      dragOverPosition !== "after"
+                    ) {
+                      dragOverItemId = lastActive.id;
+                      dragOverPosition = "after";
+                      hapticService.impact("light");
+                    }
+                  }}
+                  on:drop={(e) => {
+                    if (!draggedItemId || activeItems.length === 0) return;
+                    const lastActive = activeItems[activeItems.length - 1];
+                    handleDrop(e, lastActive.id);
+                  }}
+                >
+                  <button
+                    type="button"
+                    class="zl-add-item-button"
+                    on:click={handleAddItemClick}
+                    aria-label={`Add item to ${list.name || "this list"}`}
+                  >
+                    <span class="zl-add-item-icon">+</span>
+                    <span>Add item</span>
+                  </button>
+                </li>
+              {/if}
+
+              {#if $listPreferences.showChecked && (activeTagFilter ? renderedCompletedItems.length : completedItems.length) > 0}
+                <CompletedDivider
+                  count={activeTagFilter
+                    ? renderedCompletedItems.length
+                    : completedItems.length}
+                  on:clear={clearDoneItems}
+                  on:reset={uncheckAllItems}
                 />
               {/if}
-            </li>
-          {/each}
 
-          {#each remoteVoices as activity, index (activity.id)}
-            <LiveActivityRow
-              {activity}
-              type="voice"
-              staggerDelay={getStaggerDelay(renderedActiveItems.length + index)}
-            />
-          {/each}
-
-          {#each remoteDrafts as activity, index (activity.id)}
-            <LiveActivityRow
-              {activity}
-              type="draft"
-              staggerDelay={getStaggerDelay(
-                renderedActiveItems.length + remoteVoices.length + index,
-              )}
-            />
-          {/each}
-
-          {#if draftItemActive && !inlineDraftAnchorId}
-            <DraftItemRow
-              listId={list.id}
-              bind:draftItemText
-              bind:inputNode={draftInputNode}
-              staggerDelay={0}
-              onSaveDraft={saveDraftItem}
-              onDraftKeyDown={handleDraftItemKeyDown}
-              onTyping={handleDraftTyping}
-              onCancelDraft={cancelDraftItem}
-              onDraftPaste={handleDraftPaste}
-              {suggestedTags}
-              {moveTargets}
-            />
-          {:else if !draftItemActive}
-            <li
-              class="zl-add-row"
-              role="listitem"
-              on:dragover={(e) => {
-                if (!draggedItemId || activeItems.length === 0) return;
-                const lastActive = activeItems[activeItems.length - 1];
-                if (draggedItemId === lastActive.id) return;
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                if (
-                  dragOverItemId !== lastActive.id ||
-                  dragOverPosition !== "after"
-                ) {
-                  dragOverItemId = lastActive.id;
-                  dragOverPosition = "after";
-                  hapticService.impact("light");
-                }
-              }}
-              on:drop={(e) => {
-                if (!draggedItemId || activeItems.length === 0) return;
-                const lastActive = activeItems[activeItems.length - 1];
-                handleDrop(e, lastActive.id);
-              }}
-            >
+              {#each $listPreferences.showChecked ? renderedCompletedItems : [] as item (item.id)}
+                <li
+                  class="zl-item"
+                  class:checked={item.checked}
+                  class:editing={editingItemId === item.id}
+                  class:dragging={draggedItemId === item.id}
+                  class:drag-over={dragOverItemId === item.id}
+                  class:drag-over-after={dragOverItemId === item.id &&
+                    dragOverPosition === "after"}
+                  class:just-edited={recentlyEditedItems.has(item.id)}
+                  class:fate-picked={fatePickedItemId === item.id &&
+                    !fatePickedSubItemId}
+                  class:is-unzipped={expandedIds.has(item.id)}
+                  class:settling={settlingItemIds.has(item.id)}
+                  class:touch-placeholder={touchDragItemId === item.id}
+                  draggable={!item.checked &&
+                    editingItemId !== item.id &&
+                    !touchDragItemId}
+                  on:touchstart={(e) => handleRowTouchStart(e, item)}
+                  on:dragstart={(e) => handleDragStart(e, item.id)}
+                  on:dragend={handleDragEnd}
+                  on:dragover={(e) => handleDragOver(e, item.id)}
+                  on:drop={(e) => handleDrop(e, item.id)}
+                  animate:flip={{
+                    duration: touchDragItemId ? 220 : 260,
+                    easing: quintOut,
+                  }}
+                  in:itemIn={{ id: item.id }}
+                  out:itemOut={{ id: item.id }}
+                  aria-grabbed={getItemGrabbedState(item.id)}
+                  aria-dropeffect="move"
+                  role="listitem"
+                  use:registerItemNode={item.id}
+                >
+                  <ListItemBody
+                    listId={list.id}
+                    {item}
+                    isEditing={editingItemId === item.id}
+                    bind:editedItemText
+                    showDropIndicator={dragOverItemId === item.id}
+                    {dragOverPosition}
+                    activeItemsCount={activeItems.length}
+                    isTouchActive={touchDragItemId === item.id}
+                    isSettling={settlingItemIds.has(item.id)}
+                    currentListName={list.name || ""}
+                    onToggle={toggleItem}
+                    onPressCheckbox={pressCheckbox}
+                    onStartEdit={startEditingItem}
+                    onSaveEdit={saveItemEdit}
+                    onEditKeyDown={handleEditItemKeyDown}
+                    onTyping={handleEditTyping}
+                    onReorderKeyDown={handleReorderKeyDown}
+                    onTouchGrabStart={handleTouchGrabStart}
+                    onDelete={deleteItem}
+                    remoteFocus={remoteFocusByItem.get(item.id) || null}
+                    checkedBloom={checkedBlooms.get(item.id) || null}
+                    {moveTargets}
+                    isMoving={movingItemId === item.id}
+                    onRequestMove={requestMove}
+                    onMoveTo={moveItemToList}
+                    onNavigateToPortal={handlePortalClick}
+                    onFilterTag={toggleActiveTagFilter}
+                    {activeTagFilter}
+                    isExpanded={expandedIds.has(item.id)}
+                    bind:subDraftText={subDraftTexts[item.id]}
+                    focusSubInputKey={subFocusKeys[item.id] || 0}
+                    subPulseKey={subPulseKeys[item.id] || 0}
+                    fatePickedSubItemId={fatePickedItemId === item.id
+                      ? fatePickedSubItemId
+                      : null}
+                    onToggleExpand={toggleExpandItem}
+                    onStartAddStep={handleStartAddStep}
+                    onAddSubItem={handleAddSubItem}
+                    onToggleSubItem={handleToggleSubItem}
+                    onRemoveSubItem={handleRemoveSubItem}
+                    onPromoteSubItem={handlePromoteSubItem}
+                    onPromoteSubDraft={handlePromoteSubDraft}
+                    onCancelSubDraft={handleCancelSubDraft}
+                  />
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <!-- Empty state - Minimalist and friendly with tactile add button -->
+            <div class="zl-empty-container" in:fade={{ duration: 200 }}>
               <button
                 type="button"
-                class="zl-add-item-button"
-                on:click={handleAddItemClick}
-                aria-label={`Add item to ${list.name || "this list"}`}
+                class="zl-empty-state clickable"
+                on:click={handleEmptyStateClick}
+                aria-label={`Fresh slate. Add the first thing or talk it in. Add the first item to ${
+                  list.name || "this list"
+                }`}
               >
-                <span class="zl-add-item-icon">+</span>
-                <span>Add item</span>
+                <div class="zl-empty-content">
+                  <h3 class="zl-empty-title">Fresh slate</h3>
+                  <p class="zl-empty-description">Add the first thing</p>
+                  <p class="zl-empty-hint">or talk it in</p>
+                </div>
               </button>
-            </li>
-          {/if}
-
-          {#if $listPreferences.showChecked && (activeTagFilter ? renderedCompletedItems.length : completedItems.length) > 0}
-            <CompletedDivider
-              count={activeTagFilter
-                ? renderedCompletedItems.length
-                : completedItems.length}
-              on:clear={clearDoneItems}
-              on:reset={uncheckAllItems}
-            />
-          {/if}
-
-          {#each $listPreferences.showChecked ? renderedCompletedItems : [] as item (item.id)}
-            <li
-              class="zl-item"
-              class:checked={item.checked}
-              class:editing={editingItemId === item.id}
-              class:dragging={draggedItemId === item.id}
-              class:drag-over={dragOverItemId === item.id}
-              class:drag-over-after={dragOverItemId === item.id &&
-                dragOverPosition === "after"}
-              class:just-edited={recentlyEditedItems.has(item.id)}
-              class:fate-picked={fatePickedItemId === item.id &&
-                !fatePickedSubItemId}
-              class:is-unzipped={expandedIds.has(item.id)}
-              class:settling={settlingItemIds.has(item.id)}
-              class:touch-placeholder={touchDragItemId === item.id}
-              draggable={!item.checked &&
-                editingItemId !== item.id &&
-                !touchDragItemId}
-              on:touchstart={(e) => handleRowTouchStart(e, item)}
-              on:dragstart={(e) => handleDragStart(e, item.id)}
-              on:dragend={handleDragEnd}
-              on:dragover={(e) => handleDragOver(e, item.id)}
-              on:drop={(e) => handleDrop(e, item.id)}
-              animate:flip={{
-                duration: touchDragItemId ? 220 : 260,
-                easing: quintOut,
-              }}
-              in:itemIn={{ id: item.id }}
-              out:itemOut={{ id: item.id }}
-              aria-grabbed={getItemGrabbedState(item.id)}
-              aria-dropeffect="move"
-              role="listitem"
-              use:registerItemNode={item.id}
-            >
-              <ListItemBody
-                listId={list.id}
-                {item}
-                isEditing={editingItemId === item.id}
-                bind:editedItemText
-                showDropIndicator={dragOverItemId === item.id}
-                {dragOverPosition}
-                activeItemsCount={activeItems.length}
-                isTouchActive={touchDragItemId === item.id}
-                isSettling={settlingItemIds.has(item.id)}
-                currentListName={list.name || ""}
-                onToggle={toggleItem}
-                onPressCheckbox={pressCheckbox}
-                onStartEdit={startEditingItem}
-                onSaveEdit={saveItemEdit}
-                onEditKeyDown={handleEditItemKeyDown}
-                onTyping={handleEditTyping}
-                onReorderKeyDown={handleReorderKeyDown}
-                onTouchGrabStart={handleTouchGrabStart}
-                onDelete={deleteItem}
-                remoteFocus={remoteFocusByItem.get(item.id) || null}
-                checkedBloom={checkedBlooms.get(item.id) || null}
-                {moveTargets}
-                isMoving={movingItemId === item.id}
-                onRequestMove={requestMove}
-                onMoveTo={moveItemToList}
-                onNavigateToPortal={handlePortalClick}
-                onFilterTag={toggleActiveTagFilter}
-                {activeTagFilter}
-                isExpanded={expandedIds.has(item.id)}
-                bind:subDraftText={subDraftTexts[item.id]}
-                focusSubInputKey={subFocusKeys[item.id] || 0}
-                subPulseKey={subPulseKeys[item.id] || 0}
-                fatePickedSubItemId={fatePickedItemId === item.id
-                  ? fatePickedSubItemId
-                  : null}
-                onToggleExpand={toggleExpandItem}
-                onStartAddStep={handleStartAddStep}
-                onAddSubItem={handleAddSubItem}
-                onToggleSubItem={handleToggleSubItem}
-                onRemoveSubItem={handleRemoveSubItem}
-                onPromoteSubItem={handlePromoteSubItem}
-                onPromoteSubDraft={handlePromoteSubDraft}
-                onCancelSubDraft={handleCancelSubDraft}
-              />
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <!-- Empty state - Minimalist and friendly with tactile add button -->
-        <div class="zl-empty-container" in:fade={{ duration: 200 }}>
-          <button
-            type="button"
-            class="zl-empty-state clickable"
-            on:click={handleEmptyStateClick}
-            aria-label={`Fresh slate. Add the first thing or talk it in. Add the first item to ${
-              list.name || "this list"
-            }`}
-          >
-            <div class="zl-empty-content">
-              <h3 class="zl-empty-title">Fresh slate</h3>
-              <p class="zl-empty-description">Add the first thing</p>
-              <p class="zl-empty-hint">or talk it in</p>
+              {#if !draftItemActive}
+                <button
+                  type="button"
+                  class="zl-tactile-add-button zl-empty-add-button"
+                  on:click={startDraftItem}
+                  aria-label={`Add item to ${list.name || "this list"}`}
+                >
+                  <span class="zl-tactile-add-plus" aria-hidden="true">+</span>
+                  <span class="zl-tactile-add-text">Add item</span>
+                </button>
+              {/if}
             </div>
-          </button>
-          {#if !draftItemActive}
-            <button
-              type="button"
-              class="zl-tactile-add-button zl-empty-add-button"
-              on:click={startDraftItem}
-              aria-label={`Add item to ${list.name || "this list"}`}
-            >
-              <span class="zl-tactile-add-plus" aria-hidden="true">+</span>
-              <span class="zl-tactile-add-text">Add item</span>
-            </button>
           {/if}
-        </div>
-      {/if}
         </div>
       </div>
       {#if touchDraggedItem && touchDragGhostRect}

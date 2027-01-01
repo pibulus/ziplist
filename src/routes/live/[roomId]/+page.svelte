@@ -16,15 +16,25 @@
   } from "$lib/services/realtime/savedSharedLists.js";
   import SingleList from "$lib/components/list/SingleList.svelte";
   import BrandMark from "$lib/components/ui/BrandMark.svelte";
+  import PermissionError from "$lib/components/mainPage/audio-transcript/PermissionError.svelte";
   import RecordButtonWithTimer from "$lib/components/mainPage/audio-transcript/RecordButtonWithTimer.svelte";
+  import VoiceStatusCard from "$lib/components/mainPage/audio-transcript/VoiceStatusCard.svelte";
   import {
     ShareLiveModal,
     PasteListModal,
   } from "$lib/components/mainPage/modals";
   import { modalService } from "$lib/services/modals/modalService";
   import { soundService } from "$lib/services/infrastructure";
-  import { audioRecorderService } from "$lib/services/audio/audioRecorderService";
+  import { AudioStates } from "$lib/services/audio/audioStates";
   import {
+    audioRecorderService,
+    recorderUiState,
+  } from "$lib/services/audio/audioRecorderService";
+  import {
+    audioState,
+    audioActions,
+    uiState,
+    uiActions,
     isRecording,
     isTranscribing,
     recordingDuration,
@@ -64,6 +74,20 @@
   // A guest's placeholder id is minted as `live_<roomId>`; an owner reopening
   // their own link binds to their real list instead. Only guests get a "keep".
   $: isGuest = !!listId && listId.startsWith("live_");
+  $: recordButtonDisabled =
+    !$isRecording &&
+    ($recorderUiState.isStartingRecording ||
+      $isTranscribing ||
+      !audioRecorderService.isStartableAudioState($audioState.state));
+
+  function closePermissionError() {
+    soundService.close();
+    uiActions.setPermissionError(false);
+    uiActions.clearErrorMessage();
+    if (get(audioState).state === AudioStates.PERMISSION_DENIED) {
+      audioActions.updateState(AudioStates.IDLE);
+    }
+  }
 
   function handleKeepList() {
     if (!listId) return;
@@ -385,7 +409,7 @@
         <RecordButtonWithTimer
           recording={$isRecording}
           transcribing={$isTranscribing}
-          disabled={false}
+          disabled={recordButtonDisabled}
           recordingDuration={$recordingDuration}
           progress={$transcriptionProgress}
           on:click={() => audioRecorderService.toggleRecording()}
@@ -394,6 +418,28 @@
           on:holdend={() => audioRecorderService.handleHoldEnd()}
         />
       </div>
+      {#if $uiState.showPermissionError || $audioState.state === AudioStates.PERMISSION_DENIED}
+        <div class="mb-3" transition:fade={{ duration: 180 }}>
+          <PermissionError on:close={closePermissionError} />
+        </div>
+      {:else if !$isTranscribing && ($recorderUiState.statusMessage || $recorderUiState.hasRetryBlob)}
+        <VoiceStatusCard
+          message={$recorderUiState.statusMessage ||
+            "Nothing came out of that one. Another listen?"}
+          canRetry={$recorderUiState.hasRetryBlob}
+          isRetrying={$recorderUiState.isRetrying}
+          isError={$recorderUiState.isError}
+          on:retry={() => audioRecorderService.retryLastTranscription()}
+          on:dismiss={() => audioRecorderService.dismissRetry()}
+        />
+      {:else if $uiState.errorMessage}
+        <VoiceStatusCard
+          message={$uiState.errorMessage}
+          canRetry={false}
+          isError={true}
+          on:dismiss={uiActions.clearErrorMessage}
+        />
+      {/if}
       <SingleList {listId} showListManagement={false} />
       <div class="live-actions">
         {#if isGuest}

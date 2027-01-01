@@ -1,15 +1,13 @@
 // ===================================================================
 // openrouterFallback.js — the second door, for when the till is empty
 // ===================================================================
-// Every Gemini-powered app in the fleet draws on ONE prepay balance. On
-// 2026-08-23 that balance hit zero and took all seven down together while
-// every individual key was still perfectly valid. OpenRouter bills a
-// different account entirely, so a QUOTA failure - and only a quota failure -
-// can be rescued by sending the same audio somewhere else.
+// Every Gemini-powered app in the fleet draws on ONE prepay balance, and
+// Google occasionally invalidates or degrades a key class or upstream node.
+// OpenRouter bills a different account entirely, so quota, auth/key, or
+// upstream 5xx failures can be rescued by sending the same audio through it.
 //
-// Deliberately narrow. A bad key, a malformed request or a model outage is
-// not something a second provider fixes, and retrying those would only add
-// latency before the user sees the same error anyway.
+// Still skips client payload errors (400/413/415) — a malformed request isn't
+// something a second provider fixes.
 //
 // Silent when unconfigured: no OPENROUTER_API_KEY means null, and the caller
 // shows the honest message it would have shown regardless.
@@ -78,6 +76,10 @@ export async function transcribeWithOpenRouter({ prompt, file, mimeType }) {
       },
       body: JSON.stringify({
         model,
+        // Cap hidden reasoning tokens on Gemini 3.x/4.x models routed via
+        // OpenRouter — without effort:"minimal", reasoning burns the full
+        // max_tokens budget and returns content:null.
+        reasoning: { effort: "minimal" },
         messages: [
           {
             role: "user",
@@ -85,7 +87,7 @@ export async function transcribeWithOpenRouter({ prompt, file, mimeType }) {
           },
         ],
         temperature: 0.2,
-        max_tokens: 1536,
+        max_tokens: 2048,
       }),
     });
 
@@ -95,8 +97,16 @@ export async function transcribeWithOpenRouter({ prompt, file, mimeType }) {
     }
 
     const payload = await response.json();
-    const text = payload?.choices?.[0]?.message?.content;
-    if (typeof text !== "string" || !text.trim()) return null;
+    const rawContent = payload?.choices?.[0]?.message?.content;
+    const text =
+      typeof rawContent === "string"
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent
+              .map((part) => (typeof part?.text === "string" ? part.text : ""))
+              .join("")
+          : "";
+    if (!text.trim()) return null;
 
     console.log(
       `[openrouter] rescued a transcription via ${payload.model ?? model}`,

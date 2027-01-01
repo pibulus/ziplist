@@ -25,6 +25,14 @@ export class TranscriptionService {
   constructor() {
     this.browser = typeof window !== "undefined";
     this.lastTranscriptionTimestamp = null;
+    this.progressTimer = null;
+  }
+
+  stopProgressAnimation() {
+    if (this.progressTimer) {
+      clearTimeout(this.progressTimer);
+      this.progressTimer = null;
+    }
   }
 
   async transcribeAudio(audioBlob) {
@@ -40,7 +48,8 @@ export class TranscriptionService {
       // Start progress animation
       this.startProgressAnimation();
 
-      // Collect unchecked items from the active list to give Gemini context
+      // Collect unchecked user items from the active list to give Gemini
+      // context (exclude starter-* tutorial items so a fresh list reads empty).
       const storeState = get(listsStore);
       const activeList = storeState.lists.find(
         (l) => l.id === storeState.activeListId,
@@ -48,7 +57,10 @@ export class TranscriptionService {
       const targetListId = activeList?.id || storeState.activeListId;
       const existingItems = activeList
         ? activeList.items
-            .filter((item) => !item.checked)
+            .filter(
+              (item) =>
+                !item.checked && !String(item.id || "").startsWith("starter-"),
+            )
             .map((item) => item.text)
         : [];
 
@@ -81,8 +93,8 @@ export class TranscriptionService {
           }
         : listParser.parse(transcriptText);
 
-      // Complete progress animation with smooth transition
-      this.completeProgressAnimation();
+      // Stop progress loop before completing so no stale timer overwrites 100.
+      this.stopProgressAnimation();
 
       // Update transcription state with completed text and parsed data
       transcriptionActions.completeTranscription({
@@ -92,7 +104,7 @@ export class TranscriptionService {
       });
 
       // Send parsed result to listsService — include AI-identified completions
-      listsService.processTranscription({
+      const applied = listsService.processTranscription({
         ...parsedResult,
         complete: aiComplete,
         suggestedTitle,
@@ -102,10 +114,22 @@ export class TranscriptionService {
 
       // One useful take counts once, regardless of whether it came from the
       // home recorder, a shared list, or a retry. Silence and commands do not.
-      if (parsedResult.items.length || aiComplete.length) notePwaMoment();
+      if (
+        (applied?.addedCount || 0) > 0 ||
+        (applied?.reopenedCount || 0) > 0 ||
+        (applied?.completedCount || 0) > 0
+      ) {
+        notePwaMoment();
+      }
 
-      return { rawText: transcriptText, ...parsedResult, complete: aiComplete };
+      return {
+        rawText: transcriptText,
+        ...parsedResult,
+        complete: aiComplete,
+        applied,
+      };
     } catch (error) {
+      this.stopProgressAnimation();
       console.error("Transcription error:", error);
 
       // Update state to show error
@@ -118,9 +142,13 @@ export class TranscriptionService {
   }
 
   startProgressAnimation() {
+    this.stopProgressAnimation();
     let progress = 0;
     const animate = () => {
-      if (!get(transcriptionState).inProgress) return;
+      if (!get(transcriptionState).inProgress) {
+        this.progressTimer = null;
+        return;
+      }
 
       progress = Math.min(95, progress + 1);
 
@@ -128,32 +156,14 @@ export class TranscriptionService {
       transcriptionActions.updateProgress(progress);
 
       if (progress < 95) {
-        setTimeout(animate, 50);
+        this.progressTimer = setTimeout(animate, 50);
+      } else {
+        this.progressTimer = null;
       }
     };
 
     // Start animation loop
     animate();
-  }
-
-  completeProgressAnimation() {
-    let progress = 95;
-
-    const complete = () => {
-      progress = Math.min(100, progress + (100 - progress) * 0.2);
-
-      // Update store with current progress
-      transcriptionActions.updateProgress(progress);
-
-      if (progress < 99.5) {
-        requestAnimationFrame(complete);
-      } else {
-        transcriptionActions.updateProgress(100);
-      }
-    };
-
-    // Start completion animation
-    requestAnimationFrame(complete);
   }
 
   async copyToClipboard(text) {

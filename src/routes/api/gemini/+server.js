@@ -110,10 +110,22 @@ function transcriptionPayloadError(message, status = 400) {
   });
 }
 
+const RESCUABLE_GEMINI_ERRORS = new Set([
+  "quota",
+  "invalid-key",
+  "unavailable",
+]);
+
 function getGeminiErrorKind(error) {
+  const status = Number(error?.status || error?.code || 0);
   const message = `${error?.message || ""}`;
 
-  if (message.includes("API_KEY_INVALID")) {
+  if (
+    status === 401 ||
+    message.includes("API_KEY_INVALID") ||
+    message.includes("UNAUTHENTICATED") ||
+    message.includes("ACCESS_TOKEN_TYPE_UNSUPPORTED")
+  ) {
     return "invalid-key";
   }
 
@@ -121,8 +133,18 @@ function getGeminiErrorKind(error) {
     return "quota";
   }
 
-  if (error?.status === 429) {
+  if (status === 429) {
     return "rate-limit";
+  }
+
+  if (
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    /\b(503|UNAVAILABLE|OVERLOADED)\b/i.test(message)
+  ) {
+    return "unavailable";
   }
 
   return "unknown";
@@ -402,7 +424,7 @@ export async function POST(event) {
       return rateLimitResponse;
     }
 
-    if (!env.GEMINI_API_KEY) {
+    if (!env.GEMINI_API_KEY && !env.OPENROUTER_API_KEY) {
       return json(
         { error: "Transcription needs server setup before it can run here." },
         { status: 500 },
@@ -437,7 +459,10 @@ export async function POST(event) {
         rawText === null ||
         Buffer.byteLength(rawText, "utf8") > MAX_JSON_CONTENT_LENGTH
       ) {
-        return json({ error: "Request payload is too large." }, { status: 413 });
+        return json(
+          { error: "Request payload is too large." },
+          { status: 413 },
+        );
       }
       let body = null;
       try {
@@ -493,15 +518,26 @@ export async function POST(event) {
     }
 
     let text;
-    try {
-      text = await transcribeWithGemini(payload);
-    } catch (error) {
-      if (getGeminiErrorKind(error) !== "quota") throw error;
+    if (env.GEMINI_API_KEY) {
+      try {
+        text = await transcribeWithGemini(payload);
+      } catch (error) {
+        const errorKind = getGeminiErrorKind(error);
+        if (!RESCUABLE_GEMINI_ERRORS.has(errorKind)) throw error;
+        const rescued = await transcribeWithOpenRouter(payload);
+        if (!rescued) throw error;
+        console.warn(
+          `[API /gemini] Primary ${errorKind} - served via fallback`,
+        );
+        text = rescued;
+      }
+    } else {
       const rescued = await transcribeWithOpenRouter(payload);
-      if (!rescued) throw error;
-      console.warn(
-        "[API /gemini] Primary quota depleted - served via fallback",
-      );
+      if (!rescued) {
+        throw Object.assign(new Error("Fallback transcription unavailable"), {
+          status: 503,
+        });
+      }
       text = rescued;
     }
 
@@ -521,12 +557,12 @@ export async function POST(event) {
 
     if (geminiErrorKind === "invalid-key") {
       return json(
-        { error: "Transcription needs server setup before it can run here." },
-        { status: 500 },
+        { error: "Voice list needs a quick server check. Try again shortly." },
+        { status: 503 },
       );
     }
 
-    if (geminiErrorKind === "quota") {
+    if (geminiErrorKind === "quota" || geminiErrorKind === "unavailable") {
       return json(
         { error: "Voice list is resting right now. Try again shortly." },
         { status: 503 },

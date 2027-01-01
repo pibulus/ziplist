@@ -21,28 +21,62 @@ const AUDIO_CAPTURE_CONSTRAINTS = {
     autoGainControl: true,
   },
 };
-const RECORDER_CHUNK_INTERVAL_MS = 1000;
-const SILENCE_ENERGY_THRESHOLD = 14;
-const SILENCE_AFTER_SPEECH_MS = 3500;
-const DEAD_AIR_TIMEOUT_MS = 7000;
+const MIN_RETRYABLE_AUDIO_BYTES = 1000;
+// Speech energy lives mostly between ~350Hz and ~5.2kHz (bins 1..14 of a 64-bin
+// FFT at 48kHz). Averaging all 64 bins diluted voice energy by ~5x with silent
+// ultrasonic air, causing false dead-air cutoffs on quiet mics.
+const SPEECH_BIN_START = 1;
+const SPEECH_BIN_END = 15;
+const SILENCE_ENERGY_THRESHOLD = 16;
+const SILENCE_AFTER_SPEECH_MS = 3800;
+const DEAD_AIR_TIMEOUT_MS = 8500;
+const EMPTY_TAKE_MESSAGE = "Nothing came out of that one. Another listen?";
+const QUICK_TAP_MESSAGE = "Quick tap. Hold a beat longer so the words land.";
 
 export const recorderUiState = writable({
   isStartingRecording: false,
   hasRetryBlob: false,
   isRetrying: false,
+  statusMessage: "",
+  isError: false,
 });
 
-function landedNothing(result) {
-  const count = (key) =>
-    Array.isArray(result?.[key]) ? result[key].length : 0;
-  return (
-    count("items") === 0 && count("complete") === 0 && count("commands") === 0
-  );
+function measureSpeechBandEnergy(dataArray) {
+  if (!dataArray || dataArray.length === 0) return 0;
+  const start = Math.min(SPEECH_BIN_START, dataArray.length - 1);
+  const end = Math.min(SPEECH_BIN_END, dataArray.length);
+  if (end <= start) return 0;
+  let sum = 0;
+  for (let i = start; i < end; i += 1) {
+    sum += dataArray[i];
+  }
+  return sum / (end - start);
 }
 
-function announceItemsLanded() {
+function didListChange(result) {
+  const applied = result?.applied;
+  if (applied) {
+    return (
+      (applied.addedCount || 0) > 0 ||
+      (applied.reopenedCount || 0) > 0 ||
+      (applied.completedCount || 0) > 0 ||
+      (applied.commandsApplied || 0) > 0 ||
+      Boolean(applied.createdList)
+    );
+  }
+  const count = (key) =>
+    Array.isArray(result?.[key]) ? result[key].length : 0;
+  return count("items") > 0 || count("complete") > 0 || count("commands") > 0;
+}
+
+function wasAllAlreadyOnList(result) {
+  const applied = result?.applied;
+  return Boolean(applied && !didListChange(result) && applied.skippedCount > 0);
+}
+
+function announceItemsLanded(detail = {}) {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("ziplist-items-landed"));
+  window.dispatchEvent(new CustomEvent("ziplist-items-landed", { detail }));
 }
 
 class AudioRecorderService {
@@ -60,9 +94,13 @@ class AudioRecorderService {
     this.recordingLiveListId = null;
     this.retryAudioBlob = null;
     this.isRetrying = false;
+    this.statusMessage = "";
+    this.statusIsError = false;
     this.holdReleasedWhilePending = false;
     this.holdPendingExpiry = null;
     this.discardingCurrentTake = false;
+    this.quickTapAborted = false;
+    this.recordingStartedAt = 0;
     this.isHolding = false;
     this.onItemsLandedCallback = null;
 
@@ -82,6 +120,8 @@ class AudioRecorderService {
       isStartingRecording: this.isStartingRecording,
       hasRetryBlob: Boolean(this.retryAudioBlob),
       isRetrying: this.isRetrying,
+      statusMessage: this.statusMessage,
+      isError: this.statusIsError,
     });
   }
 
@@ -90,7 +130,27 @@ class AudioRecorderService {
   }
 
   setRetryAudioBlob(blob) {
-    this.retryAudioBlob = blob || null;
+    this.retryAudioBlob =
+      blob instanceof Blob && blob.size >= MIN_RETRYABLE_AUDIO_BYTES
+        ? blob
+        : null;
+    this.syncUiState();
+  }
+
+  setVoiceStatus({ blob = null, message = "", isError = false } = {}) {
+    this.retryAudioBlob =
+      blob instanceof Blob && blob.size >= MIN_RETRYABLE_AUDIO_BYTES
+        ? blob
+        : null;
+    this.statusMessage = message || "";
+    this.statusIsError = Boolean(isError);
+    this.syncUiState();
+  }
+
+  clearVoiceStatus() {
+    this.retryAudioBlob = null;
+    this.statusMessage = "";
+    this.statusIsError = false;
     this.syncUiState();
   }
 
@@ -166,7 +226,7 @@ class AudioRecorderService {
       soundService.retainContext();
       this.visualizerContextRetained = true;
 
-      if (context.state === "suspended") {
+      if (context.state === "suspended" || context.state === "interrupted") {
         // Never block recording start on iOS AudioContext.resume().
         context.resume?.().catch(() => {});
       }
@@ -186,24 +246,32 @@ class AudioRecorderService {
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
       let hasSpoken = false;
-      let lastSpeechTimestamp = Date.now();
-      const recordingStartTimestamp = lastSpeechTimestamp;
+      let contextRunningSince = context.state === "running" ? Date.now() : 0;
+      let lastSpeechTimestamp = contextRunningSince || Date.now();
 
       const updateWaveform = () => {
         if (!this.visualizerAnalyser) return;
 
+        // If the AudioContext is still suspended/interrupted (e.g. iOS Safari
+        // right after lock), analyser output is all zeros — never treat that
+        // as dead air and chop off someone mid-sentence.
+        if (context.state !== "running") {
+          this.visualizerFrameId = requestAnimationFrame(updateWaveform);
+          return;
+        }
+
+        const now = Date.now();
+        if (!contextRunningSince) {
+          contextRunningSince = now;
+          lastSpeechTimestamp = now;
+        }
+
         this.visualizerAnalyser.getByteFrequencyData(dataArray);
         audioActions.setWaveformData(dataArray);
 
-        // Intelligent silence / voice completion detection
-        let sum = 0;
-        for (let i = 0; i < dataArray.length; i += 1) {
-          sum += dataArray[i];
-        }
-        const avg = sum / dataArray.length;
-        const now = Date.now();
+        const speechAvg = measureSpeechBandEnergy(dataArray);
 
-        if (avg > SILENCE_ENERGY_THRESHOLD) {
+        if (speechAvg > SILENCE_ENERGY_THRESHOLD) {
           hasSpoken = true;
           lastSpeechTimestamp = now;
         }
@@ -217,8 +285,7 @@ class AudioRecorderService {
           const silenceAfterSpeech =
             hasSpoken && now - lastSpeechTimestamp > SILENCE_AFTER_SPEECH_MS;
           const deadAirTimeout =
-            !hasSpoken &&
-            now - recordingStartTimestamp > DEAD_AIR_TIMEOUT_MS;
+            !hasSpoken && now - contextRunningSince > DEAD_AIR_TIMEOUT_MS;
 
           if (silenceAfterSpeech || deadAirTimeout) {
             this.stopActiveRecording();
@@ -296,6 +363,9 @@ class AudioRecorderService {
     }
 
     this.discardingCurrentTake = false;
+    this.quickTapAborted = false;
+    this.isRetrying = false;
+    this.clearVoiceStatus();
     this.resetRecordingSession();
     const state = get(audioState).state;
     if (
@@ -363,6 +433,9 @@ class AudioRecorderService {
     }
 
     this.discardingCurrentTake = false;
+    this.quickTapAborted = false;
+    this.isRetrying = false;
+    this.clearVoiceStatus();
     this.resetRecordingSession();
     audioActions.updateState(AudioStates.IDLE);
   }
@@ -399,11 +472,12 @@ class AudioRecorderService {
       }
 
       this.isStartingRecording = true;
-      this.syncUiState();
+      this.clearVoiceStatus();
       const sessionToken = ++this.sessionToken;
       uiActions.clearErrorMessage();
       uiActions.setPermissionError(false);
       this.audioChunks = [];
+      this.quickTapAborted = false;
 
       let stream = null;
 
@@ -411,15 +485,15 @@ class AudioRecorderService {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           console.error("getUserMedia not supported on this browser!");
           this.isStartingRecording = false;
-          this.syncUiState();
           soundService.error({ force: true });
           audioActions.updateState(
             AudioStates.ERROR,
             "getUserMedia is not supported.",
           );
-          uiActions.setErrorMessage(
-            "Voice recording needs a browser with microphone support.",
-          );
+          this.setVoiceStatus({
+            message: "Voice recording needs a browser with microphone support.",
+            isError: true,
+          });
           return;
         }
 
@@ -447,6 +521,7 @@ class AudioRecorderService {
         recorder.onstart = () => {
           this.isStartingRecording = false;
           this.isStoppingRecording = false;
+          this.recordingStartedAt = Date.now();
           this.syncUiState();
           audioActions.updateState(AudioStates.RECORDING);
           this.recordingLiveListId = this.getActiveLiveListId();
@@ -458,6 +533,9 @@ class AudioRecorderService {
           if (this.holdReleasedWhilePending) {
             this.holdReleasedWhilePending = false;
             if (this.holdPendingExpiry) clearTimeout(this.holdPendingExpiry);
+            // User released the hold before the mic even opened — skip the
+            // wasted empty-blob upload and show a gentle hold hint instead.
+            this.quickTapAborted = true;
             this.stopActiveRecording();
           }
         };
@@ -475,6 +553,19 @@ class AudioRecorderService {
             this.resetRecordingSession();
             audioActions.updateState(AudioStates.IDLE);
             uiActions.setScreenReaderMessage("Recording discarded.");
+            return;
+          }
+
+          if (this.quickTapAborted) {
+            this.quickTapAborted = false;
+            this.audioChunks = [];
+            this.resetRecordingSession();
+            audioActions.updateState(AudioStates.IDLE);
+            soundService.locked({ force: true });
+            this.setVoiceStatus({
+              message: QUICK_TAP_MESSAGE,
+              isError: false,
+            });
             return;
           }
 
@@ -500,31 +591,33 @@ class AudioRecorderService {
             if (audioBlob.size === 0) {
               audioActions.updateState(AudioStates.IDLE);
               soundService.locked({ force: true });
-              uiActions.setErrorMessage(
-                "That take came through empty. Check the mic and give it another go.",
-              );
+              this.setVoiceStatus({
+                message:
+                  "That take came through empty. Check the mic and give it another go.",
+                isError: true,
+              });
               return;
             }
 
             const transcriptionResult =
               await transcriptionService.transcribeAudio(audioBlob);
-            this.playTranscriptionCue(transcriptionResult);
-
-            if (landedNothing(transcriptionResult)) {
-              // Hold the audio so "Try again" can re-run the same take.
-              this.setRetryAudioBlob(audioBlob);
-            } else {
-              this.setRetryAudioBlob(null);
-              announceItemsLanded();
-              this.onItemsLandedCallback?.();
-            }
+            this.handleTranscriptionOutcome(transcriptionResult, audioBlob);
           } catch (transcriptionError) {
             console.error(
               "Transcription failed in onstop:",
               transcriptionError,
             );
             soundService.error({ force: true });
-            this.setRetryAudioBlob(audioBlob);
+            const canRetry =
+              transcriptionError?.retryable !== false &&
+              audioBlob.size >= MIN_RETRYABLE_AUDIO_BYTES;
+            this.setVoiceStatus({
+              blob: canRetry ? audioBlob : null,
+              message:
+                transcriptionError?.message ||
+                "That pass didn't come through. Give it one more try.",
+              isError: true,
+            });
           } finally {
             this.resetRecordingSession();
             if (get(audioState).state === AudioStates.PROCESSING) {
@@ -542,11 +635,17 @@ class AudioRecorderService {
             AudioStates.ERROR,
             event.error.message || "MediaRecorder error",
           );
-          uiActions.setErrorMessage(`Recording error: ${event.error.name}`);
+          this.setVoiceStatus({
+            message: "Recording hit a snag. Give it one more go.",
+            isError: true,
+          });
           this.resetRecordingSession();
         };
 
-        recorder.start(RECORDER_CHUNK_INTERVAL_MS);
+        // Start without a timeslice so Safari (audio/mp4) and Chrome
+        // (audio/webm) flush one cleanly-muxed container on stop instead of
+        // fragmented 1s chunks.
+        recorder.start();
 
         // Start visualizer and wake lock after recorder.start() and non-blocking,
         // so an iOS suspended AudioContext cannot stall start and a wake lock
@@ -581,25 +680,50 @@ class AudioRecorderService {
         ) {
           audioActions.updateState(AudioStates.PERMISSION_DENIED);
           uiActions.setPermissionError(true);
-          uiActions.setErrorMessage(
-            "Microphone access needs a quick settings change before recording.",
-          );
+          this.clearVoiceStatus();
         } else if (
           err.name === "NotFoundError" ||
           err.name === "DevicesNotFoundError"
         ) {
           audioActions.updateState(AudioStates.NO_INPUT_DETECTED);
           uiActions.setPermissionError(false);
-          uiActions.setErrorMessage("ZipList needs a microphone before recording.");
+          this.setVoiceStatus({
+            message: "ZipList needs a microphone before recording.",
+            isError: true,
+          });
         } else {
           audioActions.updateState(AudioStates.ERROR, err.message);
           uiActions.setPermissionError(false);
-          uiActions.setErrorMessage(
-            err.message || "Recording needs one more try.",
-          );
+          this.setVoiceStatus({
+            message: err.message || "Recording needs one more try.",
+            isError: true,
+          });
         }
       }
     }
+  }
+
+  handleTranscriptionOutcome(result, audioBlob) {
+    if (didListChange(result)) {
+      this.playTranscriptionCue(result);
+      this.clearVoiceStatus();
+      announceItemsLanded(result?.applied || {});
+      this.onItemsLandedCallback?.();
+      return;
+    }
+
+    if (wasAllAlreadyOnList(result)) {
+      soundService.select();
+      this.clearVoiceStatus();
+      return;
+    }
+
+    soundService.select();
+    this.setVoiceStatus({
+      blob: audioBlob,
+      message: EMPTY_TAKE_MESSAGE,
+      isError: false,
+    });
   }
 
   async retryLastTranscription() {
@@ -608,22 +732,27 @@ class AudioRecorderService {
     this.isRetrying = true;
     const blob = this.retryAudioBlob;
     this.retryAudioBlob = null;
+    this.statusMessage = "";
+    this.statusIsError = false;
     this.syncUiState();
+    uiActions.clearErrorMessage();
     soundService.select();
 
     try {
       const result = await transcriptionService.transcribeAudio(blob);
-      this.playTranscriptionCue(result);
-      if (landedNothing(result)) {
-        this.retryAudioBlob = blob;
-      } else {
-        announceItemsLanded();
-        this.onItemsLandedCallback?.();
-      }
+      this.handleTranscriptionOutcome(result, blob);
     } catch (error) {
       console.error("Retry transcription failed:", error);
-      this.retryAudioBlob = blob;
       soundService.error({ force: true });
+      const canRetry =
+        error?.retryable !== false && blob.size >= MIN_RETRYABLE_AUDIO_BYTES;
+      this.setVoiceStatus({
+        blob: canRetry ? blob : null,
+        message:
+          error?.message ||
+          "That pass didn't come through. Give it one more try.",
+        isError: true,
+      });
     } finally {
       this.isRetrying = false;
       this.syncUiState();
@@ -634,15 +763,23 @@ class AudioRecorderService {
   }
 
   dismissRetry() {
-    this.setRetryAudioBlob(null);
+    this.clearVoiceStatus();
+    uiActions.clearErrorMessage();
     soundService.close();
   }
 
   playTranscriptionCue(result) {
-    const addedCount = Array.isArray(result?.items) ? result.items.length : 0;
-    const completedCount = Array.isArray(result?.complete)
-      ? result.complete.length
-      : 0;
+    const applied = result?.applied;
+    const addedCount = applied
+      ? (applied.addedCount || 0) + (applied.reopenedCount || 0)
+      : Array.isArray(result?.items)
+        ? result.items.length
+        : 0;
+    const completedCount = applied
+      ? applied.completedCount || 0
+      : Array.isArray(result?.complete)
+        ? result.complete.length
+        : 0;
 
     if (addedCount > 0 && completedCount > 0) {
       soundService.complete({ force: true });

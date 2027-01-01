@@ -31,7 +31,7 @@ export class ListsService {
     }
   }
 
-  _announceListNotice(result) {
+  _announceListNotice(result, listId = null) {
     if (
       typeof window !== "undefined" &&
       result?.message &&
@@ -44,6 +44,7 @@ export class ListsService {
           detail: {
             message: result.message,
             success: !!result.ok,
+            ...(listId ? { listId } : {}),
           },
         }),
       );
@@ -51,37 +52,128 @@ export class ListsService {
   }
 
   /**
-   * Process a transcription result and update lists accordingly
+   * Process a transcription result and update lists accordingly.
+   * Returns what actually changed so the recorder and UI stay truthful.
    * @param {Object} transcriptionResult - The result from transcription service
    */
   processTranscription(transcriptionResult) {
-    if (!transcriptionResult) return;
+    const summary = {
+      targetListId: transcriptionResult?.targetListId || null,
+      addedCount: 0,
+      reopenedCount: 0,
+      completedCount: 0,
+      skippedCount: 0,
+      renamedTo: "",
+      createdList: false,
+      commandsApplied: 0,
+      addedTags: [],
+    };
+    if (!transcriptionResult) return summary;
 
     const { items, commands, complete, suggestedTitle, targetListId } =
       transcriptionResult;
+    const resolvedListId = targetListId || get(listsStore).activeListId;
+    summary.targetListId = resolvedListId;
 
-    // Process commands first
+    // Process commands first. A command that mutated the list counts as a real
+    // change — otherwise a "clear the list" take is reported as an empty one
+    // and re-arms a destructive retry.
     if (commands && commands.length > 0) {
       for (const command of commands) {
-        this._processCommand(command, targetListId);
+        if (this._processCommand(command, resolvedListId)) {
+          summary.commandsApplied += 1;
+          if (command?.command === "CREATE_LIST") {
+            summary.createdList = true;
+          }
+        }
       }
     }
 
     // Tick off items the user said they've completed
     if (complete && complete.length > 0) {
-      this._completeItemsByText(complete, targetListId);
+      summary.completedCount = this._completeItemsByText(
+        complete,
+        resolvedListId,
+      );
     }
 
-    // Add any new items to the active list
+    // Add any new items (or reopen checked ones) on the active list
+    let addResult = null;
     if (items && items.length > 0) {
-      this._addItemsToActiveList(items, targetListId);
-      this._applySuggestedTitle(suggestedTitle, targetListId);
+      addResult = this._addItemsToActiveList(items, resolvedListId, {
+        announce: false,
+      });
+      summary.addedCount = addResult?.addedCount || 0;
+      summary.reopenedCount = addResult?.reopenedCount || 0;
+      summary.skippedCount = addResult?.skippedCount || 0;
+      summary.addedTags = Array.isArray(addResult?.addedTags)
+        ? addResult.addedTags
+        : [];
+      if (summary.addedCount + summary.reopenedCount > 0) {
+        summary.renamedTo = this._applySuggestedTitle(
+          suggestedTitle,
+          resolvedListId,
+        );
+      }
     }
 
-    // Nothing came out of the recording? MainContainer already says so, in
-    // the retry card next to the record button — same message, plus a "Try
-    // again" that re-runs this exact audio instead of asking for the whole
-    // thing again. A second notice inside the list said it twice.
+    this._announceVoiceSummary(summary, addResult);
+    return summary;
+  }
+
+  _announceVoiceSummary(summary, addResult) {
+    const {
+      targetListId,
+      addedCount,
+      reopenedCount,
+      completedCount,
+      skippedCount,
+      renamedTo,
+    } = summary;
+    const totalAdded = addedCount + reopenedCount;
+
+    if (
+      addResult?.message &&
+      addResult.message.startsWith("List has ") &&
+      totalAdded > 0
+    ) {
+      this._announceListNotice(
+        { ok: true, message: addResult.message },
+        targetListId,
+      );
+      return;
+    }
+
+    let message = "";
+    let ok = true;
+
+    if (totalAdded > 0 && completedCount > 0) {
+      message = `Added ${totalAdded} · ticked ${completedCount}`;
+    } else if (addedCount > 0 && reopenedCount > 0) {
+      message = `Added ${addedCount} · ${reopenedCount} back on list`;
+    } else if (addedCount > 0) {
+      if (skippedCount > 0) {
+        message = `Added ${addedCount} · ${skippedCount} already here`;
+      } else if (renamedTo) {
+        message = `${renamedTo} · added ${addedCount}`;
+      } else {
+        message = `Added ${addedCount} ${addedCount === 1 ? "item" : "items"}`;
+      }
+    } else if (reopenedCount > 0) {
+      message =
+        reopenedCount === 1
+          ? "Back on the list"
+          : `${reopenedCount} back on the list`;
+    } else if (completedCount > 0) {
+      message = `Ticked off ${completedCount} ${completedCount === 1 ? "item" : "items"}`;
+    } else if (skippedCount > 0) {
+      ok = false;
+      message = "Already on this list";
+    }
+
+    if (message) {
+      this._announceListNotice({ ok, message, skippedCount }, targetListId);
+    }
   }
 
   /**
@@ -90,19 +182,21 @@ export class ListsService {
    * theirs, and a rename they didn't ask for is the app overstepping.
    * @param {string} suggestedTitle - One or two words from the model
    * @param {string} [listId] - Optional target list ID
+   * @returns {string} Applied title, or "" if unchanged
    * @private
    */
   _applySuggestedTitle(suggestedTitle, listId = null) {
-    if (!suggestedTitle) return;
+    if (!suggestedTitle) return "";
 
     const state = get(listsStore);
     const targetListId = listId || state.activeListId;
     const targetList = state.lists.find((list) => list.id === targetListId);
 
-    if (!targetList || !DEFAULT_LIST_NAMES.has(targetList.name)) return;
-    if (DEFAULT_LIST_NAMES.has(suggestedTitle)) return;
+    if (!targetList || !DEFAULT_LIST_NAMES.has(targetList.name)) return "";
+    if (DEFAULT_LIST_NAMES.has(suggestedTitle)) return "";
 
     listsStore.renameList(suggestedTitle, targetListId);
+    return suggestedTitle;
   }
 
   /**
@@ -110,13 +204,14 @@ export class ListsService {
    * Uses case-insensitive exact match then falls back to substring match.
    * @param {string[]} completedTexts - Item texts Gemini identified as done
    * @param {string} [listId] - Optional target list ID
+   * @returns {number} Number of items actually ticked off
    * @private
    */
   _completeItemsByText(completedTexts, listId = null) {
     const state = get(listsStore);
     const targetListId = listId || state.activeListId;
     const activeList = state.lists.find((l) => l.id === targetListId);
-    if (!activeList) return;
+    if (!activeList) return 0;
 
     const normalize = (text) => getItemDedupeKey(text);
     const completedItemIds = new Set();
@@ -129,6 +224,7 @@ export class ListsService {
         (item) =>
           !item.checked &&
           !completedItemIds.has(item.id) &&
+          !String(item.id || "").startsWith("starter-") &&
           typeof item.text === "string" &&
           !/^(?:##\s*|(?:\u2192|->)\s+)/.test(item.text.trim()) &&
           item.text.trim() !== "---",
@@ -149,6 +245,8 @@ export class ListsService {
         listsStore.toggleItem(match.id, targetListId);
       }
     }
+
+    return completedItemIds.size;
   }
 
   /**
@@ -157,30 +255,43 @@ export class ListsService {
    * @private
    */
   _processCommand(command, targetListId = null) {
-    if (!command || !command.command) return;
+    if (!command || !command.command) return false;
 
     switch (command.command) {
       case "CREATE_LIST": {
         // Extract list name from parameters or use default
         const listName =
           command.params && command.params.length > 0 ? command.params[0] : "";
-        this._announceListNotice(this.createList(listName));
-        break;
+        const res = this.createList(listName);
+        this._announceListNotice(res, res?.listId || targetListId);
+        return Boolean(res?.ok);
       }
 
       case "CLEAR_LIST":
         this.clearActiveList(targetListId);
-        break;
+        this._announceListNotice(
+          { ok: true, message: "List cleared" },
+          targetListId,
+        );
+        return true;
 
       case "REMOVE_LAST_ITEM":
-        this.removeLastItem(targetListId);
-        break;
+        if (this.removeLastItem(targetListId)) {
+          this._announceListNotice(
+            { ok: true, message: "Last item removed" },
+            targetListId,
+          );
+          return true;
+        }
+        return false;
 
       case "ADD_ITEM":
         // This is handled by the item processing directly
-        break;
+        return false;
 
       // Add future command handlers here
+      default:
+        return false;
     }
   }
 
@@ -260,7 +371,7 @@ export class ListsService {
    * @param {Array<string>} items - Array of item text strings
    * @private
    */
-  _addItemsToActiveList(items, listId = null) {
+  _addItemsToActiveList(items, listId = null, { announce = true } = {}) {
     const expanded = (items || []).map((entry) => {
       if (typeof entry === "string") {
         const nested = parseParentWithSteps(entry);
@@ -269,7 +380,7 @@ export class ListsService {
       return entry;
     });
     const result = listsStore.addItems(expanded, listId);
-    this._announceListNotice(result);
+    if (announce) this._announceListNotice(result, listId);
     return result;
   }
 
@@ -357,7 +468,9 @@ export class ListsService {
     if (items.length > 0) {
       const lastItem = items[items.length - 1];
       listsStore.removeItem(lastItem.id, targetListId);
+      return true;
     }
+    return false;
   }
 
   /**

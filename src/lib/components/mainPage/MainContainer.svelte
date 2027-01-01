@@ -31,6 +31,7 @@
   import SwipeableLists from "../list/SwipeableLists.svelte";
   import PermissionError from "./audio-transcript/PermissionError.svelte";
   import RecordButtonWithTimer from "./audio-transcript/RecordButtonWithTimer.svelte";
+  import VoiceStatusCard from "./audio-transcript/VoiceStatusCard.svelte";
   import { fade } from "svelte/transition";
 
   import { AboutModal, IntroModal } from "./modals";
@@ -398,13 +399,17 @@
       $isTranscribing ||
       !audioRecorderService.isStartableAudioState($audioState.state));
 
-  // Scroll to lists container
+  // Scroll gently to the list ONLY when the card is actually tucked below the
+  // fold — never yank the page so high that the Record button scrolls off-screen
+  // right after someone finishes a take.
   function scrollToLists() {
-    if (browser) {
-      const listsContainer = document.getElementById("lists-container");
-      if (listsContainer) {
-        listsContainer.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+    if (!browser) return;
+    const listsContainer = document.getElementById("lists-container");
+    if (!listsContainer) return;
+    const rect = listsContainer.getBoundingClientRect();
+    const viewportHeight = window.visualViewport?.height || window.innerHeight;
+    if (rect.top > viewportHeight * 0.65) {
+      listsContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }
 
@@ -551,53 +556,23 @@
     <div class="mb-3 px-4" transition:fade={{ duration: 180 }}>
       <PermissionError on:close={closePermissionError} />
     </div>
+  {:else if !$isTranscribing && ($recorderUiState.statusMessage || $recorderUiState.hasRetryBlob)}
+    <VoiceStatusCard
+      message={$recorderUiState.statusMessage ||
+        "Nothing came out of that one. Another listen?"}
+      canRetry={$recorderUiState.hasRetryBlob}
+      isRetrying={$recorderUiState.isRetrying}
+      isError={$recorderUiState.isError}
+      on:retry={retryLastTranscription}
+      on:dismiss={dismissRetry}
+    />
   {:else if $uiState.errorMessage}
-    <div
-      class="mx-auto mb-3 flex w-[min(100%,30rem)] items-center justify-between gap-3 rounded-2xl border-2 border-[#1e1714] bg-[#fbf1e4] px-4 py-3 text-sm font-bold text-[#1e1714] shadow-[2px_2px_0px_#1e1714]"
-      role="alert"
-      transition:fade={{ duration: 180 }}
-    >
-      <span>{$uiState.errorMessage}</span>
-      <button
-        class="shrink-0 rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-3 py-1.5 text-xs font-black uppercase tracking-normal text-[#1e1714] shadow-[1px_1px_0px_#1e1714] active:translate-y-0.5 active:shadow-none"
-        type="button"
-        on:click={uiActions.clearErrorMessage}
-      >
-        Dismiss
-      </button>
-    </div>
-  {/if}
-
-  <!-- Nothing landed from that take: offer the same audio a second run
-       before asking anyone to say it all again. -->
-  {#if $recorderUiState.hasRetryBlob && !$isTranscribing}
-    <div
-      class="zl-retry-card mx-auto mb-3 flex w-[min(100%,30rem)] items-center justify-between gap-3"
-      role="status"
-      transition:fade={{ duration: 180 }}
-    >
-      <span class="zl-retry-text">
-        Nothing came out of that one. Another listen?
-      </span>
-      <span class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          class="zl-retry-button"
-          disabled={$recorderUiState.isRetrying}
-          on:click={retryLastTranscription}
-        >
-          {$recorderUiState.isRetrying ? "Listening..." : "Try again"}
-        </button>
-        <button
-          type="button"
-          class="zl-retry-dismiss"
-          on:click={dismissRetry}
-          aria-label="Dismiss"
-        >
-          ✕
-        </button>
-      </span>
-    </div>
+    <VoiceStatusCard
+      message={$uiState.errorMessage}
+      canRetry={false}
+      isError={true}
+      on:dismiss={uiActions.clearErrorMessage}
+    />
   {/if}
 
   <!-- Swipeable lists container -->
@@ -668,62 +643,6 @@
      clips, so the real card simply fills it. */
   :global(html[data-booting-lists="true"]) #lists-container {
     min-height: 22rem;
-  }
-
-  /* Retry card wears the list-row anatomy (cream surface, quiet border,
-     16px corners) — it sits in the list column, so it belongs to that
-     family rather than the amber alert language. */
-  .zl-retry-card {
-    background: var(--zl-item-bg, #fbf1e4);
-    border: var(--zl-item-border-width, 2px) solid
-      var(--zl-item-border-color, rgba(30, 23, 20, 0.12));
-    border-radius: 16px;
-    padding: 0.75rem 0.85rem;
-  }
-
-  .zl-retry-text {
-    color: var(--zl-text-color-primary, #1e1714);
-    font-size: 0.86rem;
-    font-weight: 700;
-    line-height: 1.3;
-  }
-
-  .zl-retry-button {
-    background: var(--zl-cta-color, #ffb000);
-    border: 0;
-    border-radius: 999px;
-    color: #1e1714;
-    cursor: pointer;
-    font-size: 0.78rem;
-    font-weight: 900;
-    min-height: 44px;
-    padding: 0 0.95rem;
-    transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-
-  .zl-retry-button:active:not(:disabled) {
-    transform: scale(0.94);
-  }
-
-  .zl-retry-button:disabled {
-    cursor: default;
-    opacity: 0.6;
-  }
-
-  .zl-retry-dismiss {
-    background: transparent;
-    border: 0;
-    border-radius: 50%;
-    color: var(--zl-text-color-secondary, #3a2f2a);
-    cursor: pointer;
-    font-size: 0.8rem;
-    min-height: 44px;
-    min-width: 32px;
-    opacity: 0.6;
-  }
-
-  .zl-retry-dismiss:hover {
-    opacity: 1;
   }
 
   /* List-first: the voice button tucks into the bottom-right corner as a

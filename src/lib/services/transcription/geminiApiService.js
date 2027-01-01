@@ -36,7 +36,10 @@ function blobToGenerativePart(blob) {
   // with no real speech — bail kindly before burning the Gemini round-trip.
   if (blob.size < 1000) {
     return Promise.reject(
-      new Error("Quick tap. Hold a beat longer so the words land."),
+      Object.assign(
+        new Error("Quick tap. Hold a beat longer so the words land."),
+        { retryable: false },
+      ),
     );
   }
 
@@ -90,12 +93,23 @@ async function generateContent(promptData) {
       // A 413 can come from the proxy/adapter layer (plain-text body) before
       // the route's own size check runs — still tell the user what happened.
       if (response.status === 413) {
-        throw new Error(
-          err.error || "That recording is too long to send. Try a shorter one.",
+        throw Object.assign(
+          new Error(
+            err.error ||
+              "That recording is too long to send. Try a shorter one.",
+          ),
+          { retryable: false, status: 413 },
         );
       }
 
-      throw new Error(err.error || "Failed to fetch from API");
+      const apiError = new Error(
+        err.error || "That pass didn't come through. Give it one more try.",
+      );
+      apiError.status = response.status;
+      if (response.status === 400 || response.status === 415) {
+        apiError.retryable = false;
+      }
+      throw apiError;
     }
 
     const data = await response.json();
@@ -111,7 +125,12 @@ async function generateContent(promptData) {
       );
     }
     console.error("Error generating content:", error);
-    throw new Error(error.message || "Voice list couldn't finish that pass.");
+    const wrapped = new Error(
+      error.message || "Voice list couldn't finish that pass.",
+    );
+    if (error?.retryable === false) wrapped.retryable = false;
+    if (error?.status) wrapped.status = error.status;
+    throw wrapped;
   } finally {
     clearTimeout(timeoutId);
   }

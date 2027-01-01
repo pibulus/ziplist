@@ -367,10 +367,14 @@
     if (result.ok) {
       soundService.add({ force: true });
       hapticService.impact("medium");
-      const targetIndex = Math.max(0, lists.length - 1);
-      targetPos = targetIndex;
-      x = -targetIndex * 100;
-      listsStore.setActiveList(result.listId);
+      stopFlight();
+      const nextL = lists.length;
+      const nextWraps = nextL > 1;
+      const targetIndex = Math.max(0, nextL - 1);
+      const pos = nextWraps
+        ? targetIndex + nextL * Math.round((targetPos - targetIndex) / nextL)
+        : targetIndex;
+      springTo(pos);
       bounceToTop();
     } else {
       soundService.locked({ force: true });
@@ -436,7 +440,10 @@
   $: useSharedPopover =
     $savedSharedLists.length > 2 ||
     (isNarrowViewport && $savedSharedLists.length >= 2);
-  $: if ((!useSharedPopover || $savedSharedLists.length === 0) && sharedPopoverOpen) {
+  $: if (
+    (!useSharedPopover || $savedSharedLists.length === 0) &&
+    sharedPopoverOpen
+  ) {
     closeSharedPopover();
   }
 

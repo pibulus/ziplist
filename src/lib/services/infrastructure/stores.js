@@ -115,8 +115,7 @@ export const audioActions = {
   },
 
   setWaveformData(dataArray) {
-    latestWaveformBuffer =
-      dataArray && dataArray.length > 0 ? dataArray : null;
+    latestWaveformBuffer = dataArray && dataArray.length > 0 ? dataArray : null;
   },
 
   setAudioBlob(blob, mimeType) {
@@ -208,6 +207,10 @@ export const transcriptionActions = {
       error: null, // Clear any previous error on successful completion
       timestamp: Date.now(),
     }));
+
+    uiState.update((current) =>
+      current.errorMessage ? { ...current, errorMessage: "" } : current,
+    );
   },
 
   setTranscriptionError(error) {
@@ -215,11 +218,6 @@ export const transcriptionActions = {
       ...current,
       inProgress: false,
       error,
-    }));
-
-    uiState.update((current) => ({
-      ...current,
-      errorMessage: `Transcription error: ${error || "Unknown error"}`,
     }));
   },
 };

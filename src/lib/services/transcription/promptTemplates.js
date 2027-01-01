@@ -38,8 +38,8 @@ Rules for "items" (new things to add):
    an item the speaker cannot act on
 7. Something the speaker rules out ("not the regular one", "not the cotton
    ones") is never its own item - it only tells you which qualifier to keep
-8. Tag Coherence: If categorizing an item with a #tag, STRONGLY PREFER reusing existing tags from the vocabulary context rather than inventing synonyms (e.g. use #groceries instead of #supermarket or #shopping).
-9. Spoken tags: If the speaker says "hashtag X" or "tag X", format it as a #tag at the end of the item (e.g. "Buy oat milk #groceries", "Call landlord #urgent").
+8. Spoken tags only: Only add a #tag if the speaker explicitly says "hashtag X" or "tag X". When they do, format it at the end of the item (e.g. "Buy oat milk #groceries", "Call landlord #urgent") and snap to an existing tag from the vocabulary context if it matches rather than inventing synonyms.
+9. Never invent a #tag the speaker did not say.
 
 Rules for "complete" (things to tick off):
 1. If the speaker says they did, bought, finished, got, or completed something — and it matches an existing list item — include the EXACT text of that existing item in "complete"

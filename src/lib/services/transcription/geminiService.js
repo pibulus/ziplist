@@ -105,7 +105,12 @@ export const geminiService = {
       }
     } catch (error) {
       console.error("Error transcribing audio:", error);
-      throw new Error(error.message || "Voice list couldn't finish that pass.");
+      const wrapped = new Error(
+        error.message || "Voice list couldn't finish that pass.",
+      );
+      if (error?.retryable === false) wrapped.retryable = false;
+      if (error?.status) wrapped.status = error.status;
+      throw wrapped;
     }
   },
 
