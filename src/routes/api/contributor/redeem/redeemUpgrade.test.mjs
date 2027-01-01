@@ -177,6 +177,8 @@ function makeEvent(body, headers = {}) {
       sub: "token-only-ziplist-42",
       tier: "contributor",
       source: "square",
+      stamps: ["ziplist"],
+      app: "ziplist",
       exp: expSec,
     },
     CANONICAL_SECRET,
@@ -232,12 +234,21 @@ function makeEvent(body, headers = {}) {
     { sub: "tt-1", tier: "contributor", stamps: ["talktype"] },
     CANONICAL_SECRET,
   );
+  const unstampedForeignToken = issueContributorToken(
+    { sub: "foreign-unstamped-1", tier: "contributor", source: "square" },
+    CANONICAL_SECRET,
+  );
   const expiredLegacy = issueContributorToken(
     { sub: "old-1", tier: "contributor", exp: nowSec - 60 },
     LEGACY_SECRET,
   );
 
-  for (const badToken of [talktypeToken, expiredLegacy, "not.a.validtoken"]) {
+  for (const badToken of [
+    talktypeToken,
+    unstampedForeignToken,
+    expiredLegacy,
+    "not.a.validtoken",
+  ]) {
     const res = await POST(
       makeEvent(
         { code: "", upgrade: true },

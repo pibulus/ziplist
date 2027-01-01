@@ -128,6 +128,17 @@ export async function POST(event) {
             { status: 401, headers: NO_STORE_HEADERS },
           );
         }
+        if (isUpgradeRequest && !upgraded) {
+          return json(
+            {
+              valid: false,
+              code: "TOKEN_INVALID",
+              error:
+                "This Passport session could not be verified. Enter a 4-word passkey to link.",
+            },
+            { status: 401, headers: NO_STORE_HEADERS },
+          );
+        }
         if (upgraded && !upgraded.forbidden) {
           const existingStamps = Array.isArray(verified?.claims?.visaStamps)
             ? verified.claims.visaStamps

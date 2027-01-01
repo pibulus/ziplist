@@ -11,6 +11,7 @@ import {
   getContributorSecret,
   hashContributorCode,
   hashPasskeyPhrase,
+  isTokenBoundToZipList,
   issueContributorToken,
   licenseIdForCheckout,
   normalizePasskeyPhrase,
@@ -721,11 +722,16 @@ export async function upgradeAuthenticatedTokenLicense({
     }
   }
 
+  // Only a ZipList-bound token (or one verified under ZipList's own legacy
+  // secret) may mint a fallback licence. Another app's unstamped legacy token
+  // signed with the shared passport secret must never become a free ZipList Passport.
+  const boundToZipList = isTokenBoundToZipList(tokenClaims);
   const canFallback =
-    allowFallbackUpgrade ||
     isLegacySecret ||
-    !cleanCode ||
-    tokenClaims.source === "manual-code";
+    (boundToZipList &&
+      (allowFallbackUpgrade ||
+        !cleanCode ||
+        tokenClaims.source === "manual-code"));
   if (!canFallback) return null;
 
   const isLifetime = Boolean(

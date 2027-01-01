@@ -274,8 +274,20 @@ export function issueContributorToken(
 }
 
 export function verifyContributorToken(token, secret = getContributorSecret()) {
-  const [encodedHeader, encodedBody, signature] = token?.split(".") || [];
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 3) return null;
+  const [encodedHeader, encodedBody, signature] = parts;
   if (!encodedHeader || !encodedBody || !signature) return null;
+
+  let header;
+  try {
+    header = JSON.parse(
+      Buffer.from(encodedHeader, "base64url").toString("utf8"),
+    );
+  } catch {
+    return null;
+  }
+  if (header?.alg !== TOKEN_ALG) return null;
 
   const expectedSignature = crypto
     .createHmac("sha256", secret)
@@ -299,8 +311,13 @@ export function verifyContributorToken(token, secret = getContributorSecret()) {
     return null;
   }
 
-  // Reject expired tokens. Tokens issued before exp was introduced have no exp
-  // and stay valid until they age past the client soft-expiry and are reissued.
+  // Lifetime tokens carry no exp; every other token MUST carry a finite exp.
+  // A missing exp must never mean "valid forever".
+  if (body?.lifetime === true) {
+    if (body.exp !== undefined) return null;
+  } else if (typeof body?.exp !== "number" || !Number.isFinite(body.exp)) {
+    return null;
+  }
   if (
     typeof body?.exp === "number" &&
     body.exp <= Math.floor(Date.now() / 1000)
@@ -311,7 +328,8 @@ export function verifyContributorToken(token, secret = getContributorSecret()) {
   // Every app signs with the same shared passport secret, so the signature alone
   // would let one app's token open all four gates. Tokens carry a `stamps` claim
   // naming their app; any present `stamps` claim must be an array naming this
-  // app. Legacy tokens with no `stamps` key stay valid.
+  // app. Legacy tokens with no `stamps` key still verify here, but callers that
+  // MINT a licence (upgrade fallback) must additionally require an app binding.
   if (
     body?.stamps !== undefined &&
     (!Array.isArray(body.stamps) || !body.stamps.includes(PASSPORT_STAMP))
@@ -320,6 +338,18 @@ export function verifyContributorToken(token, secret = getContributorSecret()) {
   }
 
   return body;
+}
+
+export function isTokenBoundToZipList(claims) {
+  if (!claims || typeof claims !== "object") return false;
+  if (claims.app === PASSPORT_STAMP || claims.iss === PASSPORT_STAMP) {
+    return true;
+  }
+  return Boolean(
+    (Array.isArray(claims.stamps) && claims.stamps.includes(PASSPORT_STAMP)) ||
+    (Array.isArray(claims.visaStamps) &&
+      claims.visaStamps.includes(PASSPORT_STAMP)),
+  );
 }
 
 export function verifyContributorTokenWithLegacy(token) {

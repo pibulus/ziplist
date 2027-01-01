@@ -122,4 +122,25 @@ for (const badStamps of [[], "ziplist", {}, null]) {
   assert.equal(verifyContributorToken(malformed, STAMP_SECRET), null);
 }
 
+// Non-lifetime tokens without an exp must not be valid forever.
+const noExp = signToken({
+  sub: "no-exp",
+  tier: "supporter",
+  stamps: ["ziplist"],
+  v: 1,
+  iat: nowSec,
+});
+assert.equal(verifyContributorToken(noExp, STAMP_SECRET), null);
+
+// Lifetime tokens legitimately carry no exp.
+const lifetime = signToken({
+  sub: "lifetime",
+  tier: "supporter",
+  stamps: ["ziplist"],
+  lifetime: true,
+  v: 1,
+  iat: nowSec,
+});
+assert.equal(verifyContributorToken(lifetime, STAMP_SECRET)?.sub, "lifetime");
+
 console.log("contributor licenseCrypto: stamp scoping ok");
