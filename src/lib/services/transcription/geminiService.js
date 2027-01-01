@@ -18,6 +18,7 @@ function buildPromptContext(existingItems = [], existingTags = []) {
   let contextChars = 0;
   for (const raw of existingItems || []) {
     const text = String(raw ?? "")
+      // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001f]/g, " ")
       .trim();
     if (!text) continue;
