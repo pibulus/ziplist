@@ -115,7 +115,7 @@ export async function POST(event) {
         const suppliedPhrase = parseFourWordPasskey(rawInput)?.phrase || "";
         if (ownedLicense.customPhrase) {
           // Unified/adopted passkeys are stored only as PBKDF2 hashes server-side:
-          // verify the caller-supplied 4-word passkey against the stored hash.
+          // verify the caller-supplied 4-word key against the stored hash.
           const phraseMatches = Boolean(
             suppliedPhrase &&
             ownedLicense.phraseHash &&
@@ -153,7 +153,7 @@ export async function POST(event) {
       }
     }
 
-    // 2. Fallback: caller proves ownership with the secret 4-word passkey
+    // 2. Fallback: caller proves ownership with the secret 4-word key
     //    (bare SS-/ZL- display IDs are public handles and NEVER unlock email-pass).
     if (!canonicalCode && rawInput && !normalizeCode(rawInput)) {
       if (await isPasskeyLockedOut(rawInput)) {
@@ -161,7 +161,7 @@ export async function POST(event) {
           {
             sent: false,
             error:
-              "Too many attempts for this passkey. Try again in 15 minutes.",
+              "Too many attempts with those four words. Try again in 15 minutes.",
           },
           { status: 429, headers: NO_STORE_HEADERS },
         );
@@ -197,7 +197,7 @@ export async function POST(event) {
 
     // A session token must not be turned into a passkey exfiltration tool:
     // the Passport email only goes to the buyer address on file. A holder who
-    // proved ownership with the 4-word passkey may send it to their own inbox.
+    // proved ownership with the 4-word key may send it to their own inbox.
     if (allowedRecipient) {
       if (email.toLowerCase() !== allowedRecipient.toLowerCase()) {
         return json(
@@ -213,7 +213,7 @@ export async function POST(event) {
       return json(
         {
           sent: false,
-          error: "Enter your 4-word passkey to email this Passport.",
+          error: "Enter your 4-word key to email this Passport.",
         },
         { status: 403, headers: NO_STORE_HEADERS },
       );

@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// contributorEmail — zero-storage Passport note with 4-word passkey & QR
+// contributorEmail — zero-storage Passport note with 4-word key & QR
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { env } from "$env/dynamic/private";
@@ -77,7 +77,7 @@ export function derivePassportIdentityFromCode(code, phrase = "") {
     parseFourWordPasskey(phrase)?.phrase ||
     parseFourWordPasskey(code)?.phrase ||
     "";
-  // Phrase-First Law: derive visual identity from the 4-word passkey when present.
+  // Phrase-First Law: derive visual identity from the 4-word key when present.
   const hash = cleanPhrase ? cardSeedFor(cleanPhrase) : safeCodeHash(code);
   if (!hash) return { memberName: "", phrase: cleanPhrase };
   const identity = generateMemberIdentity(
@@ -126,12 +126,12 @@ export function buildContributorEmail({
     "",
     displayMemberName ? `Passport identity: ${displayMemberName}` : null,
     hasCard
-      ? "The passport card is attached: passkey and QR on the card."
+      ? "The passport card is attached: four words and QR on the card."
       : null,
     hasQr && !hasCard ? "QR code attached." : null,
     `Link this device: ${unlockUrl}`,
     resolvedPhrase
-      ? `4-word passkey: ${resolvedPhrase}`
+      ? `4-word key: ${resolvedPhrase}`
       : "Enter your four words in the app to restore this Passport.",
     "",
     "Twelve lists, on every device you own.",
@@ -146,7 +146,7 @@ export function buildContributorEmail({
     lifetime
       ? null
       : "Yours for a year. Renew when it suits; nothing charges automatically.",
-    "Keep this email private. The passkey opens the lists.",
+    "Keep this email private. The four words open the lists.",
   ]
     .filter((line) => line !== null)
     .join("\n");
@@ -168,7 +168,7 @@ export function buildContributorEmail({
     : "";
   const passkeyBlock = safePhrase
     ? `<tr><td align="center" style="padding:18px 0 0;">
-				<div style="font-size:11px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;${muted}padding-bottom:8px;">4-Word Passkey</div>
+				<div style="font-size:11px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;${muted}padding-bottom:8px;">4-Word Key</div>
 				<div style="display:inline-block;max-width:100%;box-sizing:border-box;padding:12px 18px;background:#fbf1e4;border:2px solid #1e1714;border-radius:14px;box-shadow:3px 3px 0 #1e1714;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;font-weight:800;letter-spacing:0.01em;overflow-wrap:anywhere;color:#1e1714;">${safePhrase}</div>
 			</td></tr>`
     : `<tr><td align="center" style="padding:18px 0 0;">
@@ -222,7 +222,7 @@ export function buildContributorEmail({
 					${termBadgeRow}
 
 					<tr><td align="center" style="padding:30px 0 0;font-size:15px;line-height:1.55;color:#1e1714;">Twelve lists, on every device you own.<br />Shared lists that stay open for a year.</td></tr>
-					<tr><td align="center" style="padding:16px 0 0;font-size:13px;line-height:1.55;${muted}">Free sharing stays free.<br />${termFooterLine}Keep this email private: the passkey opens the lists.</td></tr>
+					<tr><td align="center" style="padding:16px 0 0;font-size:13px;line-height:1.55;${muted}">Free sharing stays free.<br />${termFooterLine}Keep this email private: the four words open the lists.</td></tr>
 
 					${rule}
 
@@ -264,7 +264,7 @@ async function renderPassportQr(unlockUrl) {
 }
 
 /**
- * Sends a bespoke, warm "ZipList Passport" email with the 4-word passkey,
+ * Sends a bespoke, warm "ZipList Passport" email with the 4-word key,
  * 1-tap unlock link, and inline Passport QR PNG.
  */
 export async function sendContributorPassportEmail({

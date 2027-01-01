@@ -22,7 +22,7 @@ function isJwtLike(value) {
 
 /**
  * Rejects URLs (poisoned by the pre-13e65e4 cold-boot bug) and raw JWTs so
- * neither can ever masquerade as a Passport code or 4-word passkey.
+ * neither can ever masquerade as a Passport code or 4-word key.
  */
 export function isBogusPassportValue(value) {
   if (typeof value !== "string") return true;

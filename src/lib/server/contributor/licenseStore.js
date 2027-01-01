@@ -202,7 +202,7 @@ export async function findLicenseWithHashesById(id) {
 }
 
 /**
- * Returns true if a 4-word passkey was retired via rekey so it cannot be
+ * Returns true if a 4-word key was retired via rekey so it cannot be
  * re-bound on checkout, voucher redemption, or another rekey.
  */
 export async function isRetiredPasskey(phrase, { allowLicenseId = "" } = {}) {
@@ -256,7 +256,7 @@ export async function createLicenseForCheckout(checkout) {
 
   if (targetPhrase && (await isRetiredPasskey(targetPhrase))) {
     const error = new Error(
-      "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+      "Those 4 words belong to a retired Passport. Enter a current 4-word key.",
     );
     error.code = "PASSPORT_CONFLICT";
     throw error;
@@ -629,7 +629,7 @@ async function migrateLicenseRecordToCurrent(existingLicense) {
 /**
  * Upgrade/hydrate a browser holding a cryptographically verified ZipList
  * contributor token (current SOFTSTACK_PASSPORT_SECRET or legacy
- * CONTRIBUTOR_LICENSE_SECRET) onto a canonical Passport v2 4-word passkey.
+ * CONTRIBUTOR_LICENSE_SECRET) onto a canonical Passport v2 4-word key.
  */
 export async function upgradeAuthenticatedTokenLicense({
   rawCode = "",
@@ -779,7 +779,7 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
   const parsed = parseFourWordPasskey(targetPhrase);
   if (!parsed) {
     const error = new Error(
-      "Enter a valid 4-word passkey from an existing Passport.",
+      "Enter a valid 4-word key from an existing Passport.",
     );
     error.code = "INVALID_TARGET_PHRASE";
     throw error;
@@ -787,7 +787,7 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
 
   if (await isRetiredPasskey(parsed.phrase, { allowLicenseId: licenseId })) {
     const error = new Error(
-      "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+      "Those 4 words belong to a retired Passport. Enter a current 4-word key.",
     );
     error.code = "PASSPORT_CONFLICT";
     throw error;
@@ -853,7 +853,7 @@ export async function rekeyLicensePasskey({ licenseId, targetPhrase }) {
     );
     if (conflict) {
       const error = new Error(
-        "Those 4 words are already linked to another ZipList Passport. Use Switch passkey instead.",
+        "Those 4 words are already linked to another ZipList Passport. Use Switch key instead.",
       );
       error.code = "PASSPORT_CONFLICT";
       throw error;
@@ -955,14 +955,14 @@ export async function createVoucherLicense({ targetPhrase = "" } = {}) {
     parsedPhrase = parseFourWordPasskey(targetPhrase)?.phrase || "";
     if (!parsedPhrase) {
       const error = new Error(
-        "Enter a valid 4-word passkey from an existing Passport.",
+        "Enter a valid 4-word key from an existing Passport.",
       );
       error.code = "INVALID_TARGET_PHRASE";
       throw error;
     }
     if (await isRetiredPasskey(parsedPhrase)) {
       const error = new Error(
-        "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+        "Those 4 words belong to a retired Passport. Enter a current 4-word key.",
       );
       error.code = "PASSPORT_CONFLICT";
       throw error;

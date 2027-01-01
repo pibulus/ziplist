@@ -165,7 +165,7 @@
   async function copyPasskey() {
     if (!browser || !displayPasskey) return;
     const ok = await copyTextToClipboard(displayPasskey);
-    showCopiedNotice(ok ? "4-word passkey copied" : "Select key to copy");
+    showCopiedNotice(ok ? "4-word key copied" : "Select key to copy");
   }
 
   async function copyUnlockLink() {
@@ -286,7 +286,7 @@
         <p>Passport Active</p>
         <span
           >ZipList unlocked this device. Open Passport to link your 4-word
-          passkey across devices.</span
+          four words across devices.</span
         >
         <div class="zl-code-actions">
           <a href="/passport" class="zl-code-copy-button">Open Passport</a>

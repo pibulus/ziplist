@@ -3,7 +3,7 @@
 // ===================================================================
 // Browsers unlocked before SoftStack Passport v2 (holding a legacy ZL-/SS-
 // display code, a CONTRIBUTOR_LICENSE_SECRET JWT, a manual unlock word, or a
-// token-only session without a stored 4-word passkey) upgrade in place on load
+// token-only session without a stored 4-word key) upgrade in place on load
 // or modal open so the 3D Passport v2 card renders immediately.
 
 import { browser } from "$app/environment";
@@ -26,7 +26,7 @@ function looksLikeJwt(token) {
 
 /**
  * Deduplicated upgrade/hydration for browsers unlocked without a stored
- * 4-word passkey.
+ * 4-word key.
  *
  * @returns {Promise<{ status: 'ready' | 'invalid' | 'offline' | 'noop', moved: boolean, error?: string }>}
  */

@@ -364,7 +364,7 @@ export function buildPassportCardSvg({
 	</g>
 
 	<!-- Passkey -->
-	<text x="${PAD}" y="${idY - 52}" font-family="Poppins" font-weight="700" font-size="26" letter-spacing="3" fill="${escapeXml(ink)}" fill-opacity="0.68">4-WORD PASSKEY</text>
+	<text x="${PAD}" y="${idY - 52}" font-family="Poppins" font-weight="700" font-size="26" letter-spacing="3" fill="${escapeXml(ink)}" fill-opacity="0.68">FOUR WORDS</text>
 	<text x="${PAD}" y="${idY - 4}" font-family="JetBrains Mono" font-weight="700" font-size="${passkeySize}" letter-spacing="1" fill="${escapeXml(ink)}">${escapeXml(passkey)}</text>
 
 	<!-- Pairing QR -->

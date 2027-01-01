@@ -20,7 +20,7 @@ function getZipListBaseUrl(baseUrl) {
 }
 
 /**
- * Parses a pasted pairing link, /u/<code> URL, or bare 4-word passkey / code.
+ * Parses a pasted pairing link, /u/<code> URL, or bare 4-word key / code.
  * Rejects bare URLs without pairing parameters (e.g. "https://ziplist.app/")
  * so a homepage URL can never masquerade as a Passport credential.
  */

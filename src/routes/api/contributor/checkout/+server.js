@@ -64,7 +64,7 @@ export async function POST(event) {
         return json(
           {
             error:
-              "Those 4 words belong to a retired Passport. Enter a current 4-word passkey.",
+              "Those 4 words belong to a retired Passport. Enter a current 4-word key.",
           },
           { status: 409 },
         );

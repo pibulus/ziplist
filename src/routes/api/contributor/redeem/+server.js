@@ -56,7 +56,7 @@ export async function POST(event) {
     body = await event.request.json();
   } catch {
     return json(
-      { valid: false, error: "Enter a 4-word passkey to unlock." },
+      { valid: false, error: "Enter a 4-word key to unlock." },
       { status: 400 },
     );
   }
@@ -74,9 +74,9 @@ export async function POST(event) {
     );
 
     // Authenticated Passport upgrade / phrase hydration path:
-    // Never hijacks an explicit 4-word passkey submission (switching Passports always works).
+    // Never hijacks an explicit 4-word key submission (switching Passports always works).
     // Verifies either a canonical SOFTSTACK_PASSPORT_SECRET token or a read-only legacy
-    // CONTRIBUTOR_LICENSE_SECRET token and upgrades it onto a canonical v2 4-word passkey.
+    // CONTRIBUTOR_LICENSE_SECRET token and upgrades it onto a canonical v2 4-word key.
     if (
       rawToken &&
       !isFourWordInput &&
@@ -122,8 +122,8 @@ export async function POST(event) {
               valid: false,
               code: upgraded.needsPasskey ? "NEEDS_PASSKEY" : "TOKEN_INVALID",
               error: upgraded.needsPasskey
-                ? "Enter the unified 4-word passkey to link this device."
-                : "This Passport session could not be verified. Enter a 4-word passkey to link.",
+                ? "Enter the unified 4-word key to link this device."
+                : "This Passport session could not be verified. Enter a 4-word key to link.",
             },
             { status: 401, headers: NO_STORE_HEADERS },
           );
@@ -134,7 +134,7 @@ export async function POST(event) {
               valid: false,
               code: "TOKEN_INVALID",
               error:
-                "This Passport session could not be verified. Enter a 4-word passkey to link.",
+                "This Passport session could not be verified. Enter a 4-word key to link.",
             },
             { status: 401, headers: NO_STORE_HEADERS },
           );
@@ -169,7 +169,7 @@ export async function POST(event) {
             valid: false,
             code: "TOKEN_INVALID",
             error:
-              "This Passport session could not be verified. Enter a 4-word passkey to link.",
+              "This Passport session could not be verified. Enter a 4-word key to link.",
           },
           { status: 401, headers: NO_STORE_HEADERS },
         );
@@ -178,7 +178,7 @@ export async function POST(event) {
 
     if (!rawCode || !normalizedCode) {
       return json(
-        { valid: false, error: "Enter a 4-word passkey to unlock." },
+        { valid: false, error: "Enter a 4-word key to unlock." },
         { status: 400 },
       );
     }
@@ -189,7 +189,7 @@ export async function POST(event) {
         {
           valid: false,
           error:
-            "Enter a 4-word passkey to unlock. The SS- display ID is not a passkey.",
+            "Enter a 4-word key to unlock. The SS- display ID is not the key.",
         },
         { status: 400 },
       );
@@ -199,7 +199,7 @@ export async function POST(event) {
       return json(
         {
           valid: false,
-          error: "Too many attempts for this passkey. Try again in 15 minutes.",
+          error: "Too many attempts with those four words. Try again in 15 minutes.",
         },
         { status: 429 },
       );
@@ -254,7 +254,7 @@ export async function POST(event) {
       return json(
         {
           valid: false,
-          error: "Check the 4-word passkey and try once more.",
+          error: "Check the 4-word key and try once more.",
         },
         { status: 401 },
       );
@@ -277,7 +277,7 @@ export async function POST(event) {
       return json(
         {
           valid: false,
-          error: "Check the 4-word passkey and try once more.",
+          error: "Check the 4-word key and try once more.",
         },
         { status: 401 },
       );
@@ -285,7 +285,7 @@ export async function POST(event) {
 
     // Shared unlock words mint a personal license per redemption so devices
     // don't land in one shared sync room. Optionally binds to an existing
-    // cross-app 4-word passkey when `targetPhrase` is provided.
+    // cross-app 4-word key when `targetPhrase` is provided.
     const rawTargetPhrase =
       typeof body?.targetPhrase === "string" ? body.targetPhrase.trim() : "";
     const voucher = await createVoucherLicense({

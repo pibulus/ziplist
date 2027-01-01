@@ -165,7 +165,7 @@
     if (!candidateCode) {
       return {
         ok: false,
-        error: "Enter a 4-word passkey to link this device.",
+        error: "Enter a 4-word key to link this device.",
       };
     }
 
@@ -179,7 +179,7 @@
     if (!response.ok || !payload.valid) {
       return {
         ok: false,
-        error: payload.error || "Check the 4-word passkey and try once more.",
+        error: payload.error || "Check the 4-word key and try once more.",
       };
     }
 
@@ -206,7 +206,7 @@
     errorMessage = "";
     const trimmed = nextInput.trim();
     if (!trimmed) {
-      errorMessage = "Enter a 4-word passkey.";
+      errorMessage = "Enter a 4-word key.";
       return;
     }
 
@@ -351,7 +351,7 @@
       soundService?.fanfare?.({ force: true });
       hapticService?.notification?.("success");
     } catch {
-      wordsError = "Passkey check needs one more try in a moment.";
+      wordsError = "Four-word check needs one more try in a moment.";
     } finally {
       wordsBusy = false;
     }
@@ -542,7 +542,7 @@
         url: "https://ziplist.app/passport",
         image: "https://ziplist.app/og-card.png",
         description:
-          "Zero-account end-to-end encrypted checklist sync across phone and computer using a 4-word passkey and pairing QR on the back of your holographic Passport (PBKDF2 + HKDF + AES-GCM-256).",
+          "Zero-account end-to-end encrypted checklist sync across phone and computer using a 4-word key and pairing QR on the back of your holographic Passport (PBKDF2 + HKDF + AES-GCM-256).",
         applicationCategory: "UtilitiesApplication",
         operatingSystem: "Web, iOS, Android, macOS, Windows, Linux",
         inLanguage: "en",
@@ -585,7 +585,7 @@
   <title>ZipList Passport — 4-Word E2EE Device Sync | ZipList</title>
   <meta
     name="description"
-    content="Link phone and computer checklists without an account. ZipList Passport uses a 4-word passkey and pairing QR on the back for end-to-end encrypted sync."
+    content="Link phone and computer checklists without an account. ZipList Passport uses a 4-word key and pairing QR on the back for end-to-end encrypted sync."
   />
   <link rel="canonical" href="https://ziplist.app/passport" />
   <meta property="og:type" content="website" />
@@ -596,7 +596,7 @@
   />
   <meta
     property="og:description"
-    content="Link phone and computer checklists without an account using a 4-word passkey or pairing QR on the back."
+    content="Link phone and computer checklists without an account using a 4-word key or pairing QR on the back."
   />
   <meta property="og:url" content="https://ziplist.app/passport" />
   <meta property="og:image" content="https://ziplist.app/og-card.png" />
@@ -647,17 +647,17 @@
       <p class="text-xs font-bold text-[#5c514a] sm:text-sm">
         {#if isUnlockedView}
           {#if hasPasskey}
-            Tap passkey to copy · flip for QR
+            Tap four words to copy · flip for QR
           {:else if isHydratingPassport}
             Loading Passport card…
           {:else if hydrationStatus === "offline"}
-            Reconnect once to load this Passport card, or enter a 4-word passkey
+            Reconnect once to load this Passport card, or enter a 4-word key
             below.
           {:else}
-            Enter a 4-word passkey below to finish linking this Passport.
+            Enter a 4-word key below to finish linking this Passport.
           {/if}
         {:else}
-          Flip the Passport on another screen for QR or enter the 4-word passkey
+          Flip the Passport on another screen for QR or enter the 4-word key
           below.
         {/if}
       </p>
@@ -681,7 +681,7 @@
             class="flex aspect-[1.586/1] w-full max-w-[340px] items-center justify-center rounded-2xl border-2 border-[#1e1714]/20 bg-[#fbf1e4] px-4 text-xs font-extrabold text-[#5c514a]"
             aria-busy="true"
           >
-            Syncing 4-word passkey…
+            Syncing 4-word key…
           </div>
         </div>
       {/if}
@@ -714,7 +714,7 @@
                 for="page-passport-email-input"
                 class="text-left text-xs font-black text-[#1e1714]"
               >
-                Send Passport card &amp; 4-word passkey (never stored):
+                Send Passport card &amp; 4-word key (never stored):
               </label>
               <div class="flex gap-1.5">
                 <input
@@ -790,7 +790,7 @@
                 for="page-passport-unify-input"
                 class="text-xs font-black text-[#1e1714]"
               >
-                Move ZipList onto another app's 4-word passkey:
+                Move ZipList onto another app's 4-word key:
               </label>
               <p class="text-[11px] font-bold leading-snug text-[#5c514a]">
                 Enter the 4 words from TalkType or another SoftStack Passport.
@@ -855,7 +855,7 @@
                 for="page-passport-words-input"
                 class="text-left text-xs font-black text-[#1e1714]"
               >
-                4-word passkey from another device:
+                4-word key from another device:
               </label>
               <div class="flex flex-col gap-1.5 sm:flex-row">
                 <input
@@ -898,7 +898,7 @@
               for="page-passport-words-input"
               class="text-left text-xs font-black text-[#1e1714]"
             >
-              4-word passkey:
+              4-word key:
             </label>
             <div class="flex flex-col gap-1.5 sm:flex-row">
               <input
@@ -989,7 +989,7 @@
               for="passport_code_input"
               class="mb-1 block text-xs font-black uppercase tracking-wider text-[#374151]"
             >
-              4-Word Passkey
+              4-Word Key
             </label>
             <input
               id="passport_code_input"
@@ -1035,7 +1035,7 @@
                 for="page-stamp-existing-input"
                 class="text-xs font-black text-[#1e1714]"
               >
-                Stamp an existing 4-word passkey:
+                Stamp an existing 4-word key:
               </label>
               <input
                 id="page-stamp-existing-input"
@@ -1092,7 +1092,7 @@
           </p>
           <p class="pt-1 text-xs font-bold leading-relaxed text-[#525252]">
             Already unlocked? Open <strong>Passport</strong> in the footer on the
-            other device for the 4-word passkey or pairing QR.
+            other device for the 4-word key or pairing QR.
           </p>
         </div>
       </div>

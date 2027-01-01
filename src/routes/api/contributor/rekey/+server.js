@@ -64,7 +64,7 @@ export async function POST(event) {
     return json(
       {
         valid: false,
-        error: "Enter a valid 4-word passkey from your other Passport.",
+        error: "Enter a valid 4-word key from your other Passport.",
       },
       { status: 400, headers: NO_STORE_HEADERS },
     );

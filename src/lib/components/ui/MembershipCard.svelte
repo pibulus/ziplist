@@ -160,7 +160,7 @@
     effectivePhrase,
   );
 
-  // Preview cards carry ZERO QR. Unlocked cards encode the 4-word passkey locally.
+  // Preview cards carry ZERO QR. Unlocked cards encode the 4-word key locally.
   $: passportSyncUrl =
     !isPreview && effectivePhrase ? buildDeviceSyncUrl(effectivePhrase) : "";
 
@@ -213,7 +213,7 @@
         hapticService?.impact?.("medium");
       window.dispatchEvent(
         new CustomEvent("ziplist:toast", {
-          detail: { message: "4-word passkey copied", type: "success" },
+          detail: { message: "4-word key copied", type: "success" },
         }),
       );
       return true;
@@ -222,7 +222,7 @@
     window.dispatchEvent(
       new CustomEvent("ziplist:toast", {
         detail: {
-          message: "Copy unavailable — select passkey manually",
+          message: "Copy unavailable — select the four words",
           type: "warning",
         },
       }),

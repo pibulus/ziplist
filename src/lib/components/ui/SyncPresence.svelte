@@ -12,7 +12,7 @@
     : ["connecting", "disconnected"].includes($deviceSyncStore.status)
       ? "Linking up…"
       : $deviceSyncStore.status === "mismatch"
-        ? "Passkey mismatch — re-link with the 4-word key"
+        ? "Four words don't match — re-link with your 4-word key"
         : ["error", "unavailable"].includes($deviceSyncStore.status)
           ? "Sync resting — lists stay safe on this device"
           : "";

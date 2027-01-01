@@ -109,7 +109,7 @@ export function safeCodeHash(code) {
 export function generatePasskeyPhrase(seed, secret = getContributorSecret()) {
   const cleanSeed = seed?.toString().trim() || "";
   if (!cleanSeed) {
-    throw new Error("Passkey phrase seed is required");
+    throw new Error("Four-word key seed is required");
   }
   const parsed = parseFourWordPasskey(cleanSeed);
   if (parsed) {
@@ -190,12 +190,12 @@ function checkoutPhraseKey(secret = getContributorSecret()) {
 }
 
 /**
- * Encrypt a user-supplied target 4-word passkey for short-lived pending
+ * Encrypt a user-supplied target 4-word key for short-lived pending
  * checkout storage so Netlify Blobs never holds plaintext passkeys at rest.
  */
 export function sealCheckoutPhrase(phrase, secret = getContributorSecret()) {
   const parsed = parseFourWordPasskey(phrase);
-  if (!parsed) throw new Error("Invalid 4-word passkey");
+  if (!parsed) throw new Error("Invalid 4-word key");
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv(
     "aes-256-gcm",

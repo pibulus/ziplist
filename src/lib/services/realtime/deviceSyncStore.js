@@ -180,7 +180,7 @@ function createDeviceSyncStore() {
       return;
     }
 
-    // The 4-word passkey is the sole room & encryption secret so every device
+    // The 4-word key is the sole room & encryption secret so every device
     // holding the same Passport always lands in the exact same sync room.
     clearLegacyPrivatePhrase();
     const secret = code;
@@ -514,7 +514,7 @@ function createDeviceSyncStore() {
       if (!res.ok || !payload.valid) {
         toast(
           payload.error ||
-            "Could not link Passport. Try entering the 4-word passkey.",
+            "Could not link Passport. Try entering the 4-word key.",
           "warning",
         );
         return false;

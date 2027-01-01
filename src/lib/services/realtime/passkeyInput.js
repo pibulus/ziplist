@@ -1,5 +1,5 @@
 /**
- * Auto-dash 4-word passkeys as they are typed while keeping pasted sync links,
+ * Auto-dash 4-word keys as they are typed while keeping pasted sync links,
  * URLs, and legacy SS-/ZL- codes untouched.
  */
 export function formatPasskeyInput(rawValue) {

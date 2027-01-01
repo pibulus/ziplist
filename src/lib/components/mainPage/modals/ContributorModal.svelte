@@ -447,7 +447,7 @@
     const candidateSyncPhrase = extracted?.phrase || "";
 
     if (!candidateCode) {
-      return { ok: false, error: "Enter a 4-word passkey to unlock." };
+      return { ok: false, error: "Enter a 4-word key to unlock." };
     }
 
     const response = await fetch("/api/contributor/redeem", {
@@ -465,7 +465,7 @@
     if (!response.ok || !payload.valid) {
       return {
         ok: false,
-        error: payload.error || "Check the 4-word passkey and try once more.",
+        error: payload.error || "Check the 4-word key and try once more.",
       };
     }
 
@@ -518,8 +518,8 @@
         }),
       );
     } catch (error) {
-      console.error("Failed to link 4-word passkey:", error);
-      wordsError = "Passkey check needs one more try in a moment.";
+      console.error("Failed to link 4-word key:", error);
+      wordsError = "Four-word check needs one more try in a moment.";
     } finally {
       wordsBusy = false;
     }
@@ -747,14 +747,14 @@
             {#if justSynced}
               Lists stay in sync across screens.
             {:else if hasPasskey}
-              Tap passkey to copy · flip for QR
+              Tap four words to copy · flip for QR
             {:else if isHydratingPassport}
               Loading Passport card…
             {:else if hydrationStatus === "offline"}
               Reconnect once to load this Passport card, or enter a 4-word
-              passkey below.
+              key below.
             {:else}
-              Enter a 4-word passkey below to finish linking this Passport.
+              Enter a 4-word key below to finish linking this Passport.
             {/if}
           </p>
         </div>
@@ -776,7 +776,7 @@
               class="flex aspect-[1.586/1] w-full max-w-[340px] items-center justify-center rounded-2xl border-2 border-[#1e1714]/20 bg-[#fbf1e4] px-4 text-xs font-extrabold text-[#5c514a]"
               aria-busy="true"
             >
-              Syncing 4-word passkey…
+              Syncing 4-word key…
             </div>
           </div>
         {/if}
@@ -806,7 +806,7 @@
                   for="passport-email-input"
                   class="text-left text-xs font-black text-[#1e1714]"
                 >
-                  Send Passport &amp; 4-word passkey by email
+                  Send Passport &amp; 4-word key by email
                 </label>
                 <div class="flex gap-1.5">
                   <input
@@ -882,7 +882,7 @@
                   for="passport-unify-input"
                   class="text-xs font-black text-[#1e1714]"
                 >
-                  Move ZipList onto another app's 4-word passkey:
+                  Move ZipList onto another app's 4-word key:
                 </label>
                 <p class="text-[11px] font-bold leading-snug text-[#5c514a]">
                   Enter the 4 words from TalkType or another SoftStack Passport.
@@ -946,7 +946,7 @@
                   for="passport-words-input"
                   class="text-left text-xs font-black text-[#1e1714]"
                 >
-                  4-word passkey from another device:
+                  4-word key from another device:
                 </label>
                 <div class="flex flex-col gap-1.5 sm:flex-row">
                   <input
@@ -989,7 +989,7 @@
                 for="passport-words-input"
                 class="text-left text-xs font-black text-[#1e1714]"
               >
-                4-word passkey:
+                4-word key:
               </label>
               <div class="flex flex-col gap-1.5 sm:flex-row">
                 <input
@@ -1082,7 +1082,7 @@
             id="contributor_modal_description"
             class="text-xs font-bold leading-snug text-[#5c514a] sm:text-sm"
           >
-            Paste a 4-word passkey or sync link.
+            Paste a 4-word key or sync link.
           </p>
         </div>
 
@@ -1091,7 +1091,7 @@
           on:submit|preventDefault={handleUnlock}
         >
           <label for="contributor-code-input" class="sr-only">
-            4-word passkey
+            4-word key
           </label>
           <input
             id="contributor-code-input"
@@ -1143,7 +1143,7 @@
                   for="contributor-redeem-target"
                   class="text-xs font-black text-[#1e1714]"
                 >
-                  Existing 4-word passkey to stamp (optional):
+                  Existing 4-word key to stamp (optional):
                 </label>
                 <input
                   id="contributor-redeem-target"
@@ -1236,7 +1236,7 @@
                 for="pitch-stamp-existing-input"
                 class="text-xs font-black text-[#1e1714]"
               >
-                Stamp an existing 4-word passkey:
+                Stamp an existing 4-word key:
               </label>
               <input
                 id="pitch-stamp-existing-input"
