@@ -645,6 +645,7 @@ function createListsStore() {
       let storedLists = null;
       let snapshotActiveListId = null;
       let corruptRaw = null;
+      let snapshotNeedsRewrite = false;
 
       if (rawSnapshotJSON !== null) {
         try {
@@ -672,6 +673,21 @@ function createListsStore() {
           else corruptRaw = rawListsJSON;
         } catch {
           corruptRaw = rawListsJSON;
+        }
+      }
+
+      if (corruptRaw !== null && rawListsJSON) {
+        // The snapshot key is unreadable — maybe the legacy key still holds
+        // valid lists. Recover from it and rewrite the snapshot on next flush.
+        try {
+          const legacyParsed = JSON.parse(rawListsJSON);
+          if (Array.isArray(legacyParsed)) {
+            storedLists = legacyParsed;
+            corruptRaw = null;
+            snapshotNeedsRewrite = true;
+          }
+        } catch {
+          // Both keys unreadable; stay in recovery mode.
         }
       }
 
@@ -744,6 +760,7 @@ function createListsStore() {
         const finalListsJSON = JSON.stringify(finalLists);
         const needsPersistence =
           isOldSchema ||
+          snapshotNeedsRewrite ||
           finalListsJSON !== JSON.stringify(storedLists) ||
           resolvedActiveListId !== storedActiveListId;
 
@@ -1558,7 +1575,8 @@ function createListsStore() {
     });
 
     if (result.ok && (result.addedCount > 0 || result.reopenedCount > 0)) {
-      persistToStorage();
+      // One write per completed take, not per keystroke.
+      persistCriticalChange();
     }
 
     return result;
@@ -2364,6 +2382,21 @@ function createListsStore() {
     return mergeResult;
   }
 
+  function resetAfterRecovery() {
+    if (!browser) return;
+    _recoveryMode = false;
+    try {
+      localStorage.removeItem(STORAGE_KEYS.LISTS_SNAPSHOT);
+      localStorage.removeItem(STORAGE_KEYS.LISTS);
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_LIST_ID);
+      localStorage.removeItem(STORAGE_KEYS.LISTS_VERSION);
+      localStorage.removeItem(STORAGE_KEYS.DELETED_LIST_IDS);
+    } catch {
+      // Best effort; reload re-initializes from whatever remains.
+    }
+    window.location.reload();
+  }
+
   // Initialize when created
   initialize();
 
@@ -2394,6 +2427,7 @@ function createListsStore() {
     importCollectionBundle,
     getRecoveryBackup: () => (_recoveryMode ? _recoveryRaw : null),
     isRecoveryMode: () => _recoveryMode,
+    resetAfterRecovery,
   };
 }
 

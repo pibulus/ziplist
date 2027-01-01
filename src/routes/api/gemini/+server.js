@@ -18,7 +18,7 @@ const MAX_MULTIPART_CONTENT_LENGTH = Number(
 const MAX_JSON_CONTENT_LENGTH = Number(
   env.MAX_JSON_CONTENT_LENGTH ?? String(64 * 1024),
 );
-const MAX_PROMPT_CHARS = 12000;
+const MAX_PROMPT_CHARS = 16000;
 const DEFAULT_AUDIO_MIME_TYPE = "audio/webm";
 const GENERATION_CONFIG = {
   temperature: 0.2,

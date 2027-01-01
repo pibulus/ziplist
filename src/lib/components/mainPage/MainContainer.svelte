@@ -282,6 +282,32 @@
     uiActions.setErrorMessage(event.detail.message);
   }
 
+  let recoveryMode = false;
+
+  function downloadRecoveryBackup() {
+    const raw = listsStore.getRecoveryBackup();
+    if (!raw || !browser) return;
+    const blob = new Blob([raw], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "ziplist-recovery-backup.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function resetRecoveryStorage() {
+    if (
+      browser &&
+      !window.confirm(
+        "Reset local list storage and start fresh? Download the backup first if you want to keep it.",
+      )
+    ) {
+      return;
+    }
+    listsStore.resetAfterRecovery();
+  }
+
   function hasLaunchRecordIntent() {
     if (!browser) return false;
     return (
@@ -417,6 +443,7 @@
   onMount(() => {
     // Initialize lists store from localStorage
     listsStore.initialize();
+    recoveryMode = listsStore.isRecoveryMode();
     audioRecorderService.setHooks({
       onItemsLanded: schedulePostTranscriptionScroll,
     });
@@ -551,6 +578,34 @@
       />
     </div>
   </div>
+
+  {#if recoveryMode}
+    <div
+      class="mx-auto mb-3 flex w-[min(100%,30rem)] flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[#1e1714] bg-[#fbf1e4] px-4 py-3 text-sm font-bold text-[#1e1714]"
+      role="alert"
+    >
+      <span>
+        Saved lists couldn't be read. New edits won't be kept until storage is
+        reset — download a backup first.
+      </span>
+      <span class="flex shrink-0 gap-2">
+        <button
+          type="button"
+          class="rounded-xl border-2 border-[#1e1714] bg-[#fffef7] px-3 py-1.5 text-xs font-black text-[#1e1714]"
+          on:click={downloadRecoveryBackup}
+        >
+          Download backup
+        </button>
+        <button
+          type="button"
+          class="rounded-xl border-2 border-[#1e1714] bg-[#ffb000] px-3 py-1.5 text-xs font-black text-[#1e1714]"
+          on:click={resetRecoveryStorage}
+        >
+          Reset
+        </button>
+      </span>
+    </div>
+  {/if}
 
   {#if $uiState.showPermissionError || $audioState.state === AudioStates.PERMISSION_DENIED}
     <div class="mb-3 px-4" transition:fade={{ duration: 180 }}>

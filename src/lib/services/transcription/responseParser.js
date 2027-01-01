@@ -70,7 +70,6 @@ export function extractJSON(text) {
 
 function looksLikeStructuredResponse(text) {
   const cleaned = cleanResponseText(text);
-  if (/^\s*\[/.test(cleaned)) return true;
   return /^\s*\{/.test(cleaned) && /"?(items|complete)"?\s*:/i.test(cleaned);
 }
 

@@ -394,6 +394,11 @@ export class ListRoom {
     const authResponse = this.authorizeCreateRequest(request, url);
     if (authResponse) return authResponse;
 
+    const declaredLength = Number(request.headers.get("content-length") || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > 256 * 1024) {
+      return json({ error: "Request payload is too large." }, 413);
+    }
+
     let payload: unknown;
     try {
       const rawBody = await request.text();
