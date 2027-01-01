@@ -40,7 +40,9 @@ export async function GET(event) {
     );
   }
 
-  if (isCheckoutClaimExpired(checkout)) {
+  // Claim expiry only applies to unpaid checkouts: a buyer whose Square
+  // payment already landed must always be able to claim what they paid for.
+  if (checkout.status !== "paid" && isCheckoutClaimExpired(checkout)) {
     return json(
       {
         error:

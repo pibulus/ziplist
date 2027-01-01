@@ -3,7 +3,9 @@ import { expiryForPaidAt } from "./renewalWindow.js";
 import { mutateWithCas } from "../storage/storeLock.js";
 
 const STORE_KEY = "contributor-checkouts";
-const UNPAID_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+// Keep unpaid checkouts long enough that a late-completed Square payment link
+// still finds its checkout instead of stranding a paid buyer.
+const UNPAID_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 export const CLAIM_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
 
 function toMillis(value) {

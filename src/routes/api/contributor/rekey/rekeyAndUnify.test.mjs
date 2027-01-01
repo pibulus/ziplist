@@ -57,9 +57,8 @@ register(
 const { POST: rekeyPost } = await import("./+server.js");
 const { GET: stampsGet } = await import("../stamps/+server.js");
 const { POST: redeemPost } = await import("../redeem/+server.js");
-const { GET: checkoutClaimGet } = await import(
-  "../checkout/[checkoutId]/+server.js"
-);
+const { GET: checkoutClaimGet } =
+  await import("../checkout/[checkoutId]/+server.js");
 const {
   generateLicenseCode,
   hashContributorCode,
@@ -71,18 +70,16 @@ const {
   timingSafeHexEqual,
   verifyContributorToken,
 } = await import("../../../../lib/server/contributor/licenseCrypto.js");
-const { saveCheckout } = await import(
-  "../../../../lib/server/payments/paymentStore.js"
-);
+const { saveCheckout } =
+  await import("../../../../lib/server/payments/paymentStore.js");
 const {
   createLicenseForCheckout,
   findLicenseWithHashesById,
   issueTokenForLicense,
   redeemLicenseByPasskey,
 } = await import("../../../../lib/server/contributor/licenseStore.js");
-const { grantPassportStamp, movePassportStamp } = await import(
-  "../../../../lib/server/contributor/stampLedger.js"
-);
+const { grantPassportStamp, movePassportStamp } =
+  await import("../../../../lib/server/contributor/stampLedger.js");
 
 let clientCounter = 1;
 function makeEvent(urlPath, method, body, headers = {}) {
@@ -285,7 +282,12 @@ function makeEvent(urlPath, method, body, headers = {}) {
 {
   const calls = [];
   const mockFetch = async (url, init) => {
-    calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+    calls.push({
+      url,
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
+    });
     return new Response(JSON.stringify({ stamps: ["ziplist", "talktype"] }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -330,7 +332,9 @@ function makeEvent(urlPath, method, body, headers = {}) {
 {
   const minted = await createLicenseForCheckout({
     id: "rex_clone_guard_checkout_01",
-    codeHash: hashContributorCode(generateLicenseCode("rex_clone_guard_checkout_01")),
+    codeHash: hashContributorCode(
+      generateLicenseCode("rex_clone_guard_checkout_01"),
+    ),
     provider: "square",
   });
   const oldPhrase = minted.phrase;
@@ -375,7 +379,9 @@ function makeEvent(urlPath, method, body, headers = {}) {
 
   const otherMinted = await createLicenseForCheckout({
     id: "rex_retired_rekey_attempt_02",
-    codeHash: hashContributorCode(generateLicenseCode("rex_retired_rekey_attempt_02")),
+    codeHash: hashContributorCode(
+      generateLicenseCode("rex_retired_rekey_attempt_02"),
+    ),
     provider: "square",
   });
   const rekeyReuse = await rekeyPost(
@@ -383,7 +389,11 @@ function makeEvent(urlPath, method, body, headers = {}) {
       "/api/contributor/rekey",
       "POST",
       { targetPhrase: oldPhrase },
-      { "x-ziplist-contributor-token": issueTokenForLicense(otherMinted.license) },
+      {
+        "x-ziplist-contributor-token": issueTokenForLicense(
+          otherMinted.license,
+        ),
+      },
     ),
   );
   assert.equal(rekeyReuse.status, 409);
@@ -506,7 +516,7 @@ function makeEvent(urlPath, method, body, headers = {}) {
 
   await saveCheckout({
     id: "claim_expired_02",
-    status: "paid",
+    status: "pending",
     claimTokenHash: hashSensitiveValue(validClaim),
     claimExpiresAt: new Date(Date.now() - 60_000).toISOString(),
     codeHash: hashContributorCode(generateLicenseCode("claim_expired_02")),
@@ -523,6 +533,29 @@ function makeEvent(urlPath, method, body, headers = {}) {
     getClientAddress: () => "10.9.0.3",
   });
   assert.equal(expiredRes.status, 410);
+
+  // A PAID checkout must still be claimable even after the pending-claim window.
+  await saveCheckout({
+    id: "claim_paid_expired_03",
+    status: "paid",
+    claimTokenHash: hashSensitiveValue(validClaim),
+    claimExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+    codeHash: hashContributorCode(generateLicenseCode("claim_paid_expired_03")),
+  });
+  const paidExpiredRes = await checkoutClaimGet({
+    params: { checkoutId: "claim_paid_expired_03" },
+    url: new URL(
+      "https://ziplist.app/api/contributor/checkout/claim_paid_expired_03",
+    ),
+    request: new Request(
+      "https://ziplist.app/api/contributor/checkout/claim_paid_expired_03",
+      { headers: { "x-claim-token": validClaim } },
+    ),
+    getClientAddress: () => "10.9.0.4",
+  });
+  assert.equal(paidExpiredRes.status, 200);
 }
 
-console.log("✓ ZipList unify, targetPhrase checkout/voucher & stamp ledger tests passed");
+console.log(
+  "✓ ZipList unify, targetPhrase checkout/voucher & stamp ledger tests passed",
+);
