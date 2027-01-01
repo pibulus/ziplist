@@ -129,9 +129,15 @@ export async function POST(event) {
           );
         }
         if (upgraded && !upgraded.forbidden) {
+          const existingStamps = Array.isArray(verified?.claims?.visaStamps)
+            ? verified.claims.visaStamps
+            : Array.isArray(verified?.claims?.stamps)
+              ? verified.claims.stamps
+              : [];
           const visaStamps = await grantPassportStamp({
             codeHash: upgraded.code ? hashContributorCode(upgraded.code) : "",
             app: "ziplist",
+            fallbackStamps: existingStamps,
           });
           return json(
             {

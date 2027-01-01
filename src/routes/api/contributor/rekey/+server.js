@@ -56,7 +56,9 @@ export async function POST(event) {
     );
   }
 
-  const rawTarget = (body?.targetPhrase ?? body?.phrase ?? "").toString().trim();
+  const rawTarget = (body?.targetPhrase ?? body?.phrase ?? "")
+    .toString()
+    .trim();
   const parsed = parseFourWordPasskey(rawTarget);
   if (!parsed) {
     return json(
@@ -74,11 +76,16 @@ export async function POST(event) {
       targetPhrase: parsed.phrase,
     });
 
+    const existingStamps = Array.isArray(claims.visaStamps)
+      ? claims.visaStamps
+      : Array.isArray(claims.stamps)
+        ? claims.stamps
+        : [];
     const visaStamps = await movePassportStamp({
       fromCodeHash: result.oldCodeHash,
       toCodeHash: result.newCodeHash,
       app: "ziplist",
-      fallbackStamps: ["ziplist"],
+      fallbackStamps: existingStamps,
     });
 
     return json(
@@ -112,7 +119,10 @@ export async function POST(event) {
     }
     console.error("[ContributorRekey] Failed to unify Passport:", error);
     return json(
-      { valid: false, error: "Could not unify right now. Try again in a moment." },
+      {
+        valid: false,
+        error: "Could not unify right now. Try again in a moment.",
+      },
       { status: 500, headers: NO_STORE_HEADERS },
     );
   }
