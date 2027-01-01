@@ -3,15 +3,21 @@ import { json } from "@sveltejs/kit";
 import {
   extractSquarePayment,
   isSquareWebhookConfigured,
+  validateSquarePaymentForCheckout,
   verifySquareWebhookSignature,
 } from "$lib/server/payments/squareProvider.js";
 import {
   getCheckoutById,
   getCheckoutByProviderOrderId,
+  getCheckoutByProviderPaymentId,
   markCheckoutEmailSent,
   markCheckoutPaidById,
+  markCheckoutRefundedById,
 } from "$lib/server/payments/paymentStore.js";
-import { createLicenseForCheckout } from "$lib/server/contributor/licenseStore.js";
+import {
+  createLicenseForCheckout,
+  revokeLicenseForCheckout,
+} from "$lib/server/contributor/licenseStore.js";
 import { hashContributorCode } from "$lib/server/contributor/licenseCrypto.js";
 import { grantPassportStamp } from "$lib/server/contributor/stampLedger.js";
 import { sendContributorPassportEmail } from "$lib/server/email/contributorEmail.js";
@@ -49,6 +55,25 @@ export async function POST(event) {
     return json({ error: "Invalid JSON." }, { status: 400 });
   }
 
+  // Refunds revoke the Passport they paid for.
+  if (String(payload?.type || "").startsWith("refund.")) {
+    const refund = payload?.data?.object?.refund;
+    if (refund?.status === "COMPLETED" && refund?.payment_id) {
+      const checkout = await getCheckoutByProviderPaymentId(refund.payment_id);
+      if (checkout) {
+        await markCheckoutRefundedById(checkout.id);
+        await revokeLicenseForCheckout(checkout.id);
+        console.warn("[SquareWebhook] Refund revoked checkout:", checkout.id);
+      } else {
+        console.error(
+          "[SquareWebhook] Refund received for unknown payment:",
+          refund.payment_id,
+        );
+      }
+    }
+    return json({ received: true });
+  }
+
   const payment = extractSquarePayment(payload);
   if (!payment || payment.status !== "COMPLETED") {
     return json({ received: true, ignored: true });
@@ -75,6 +100,24 @@ export async function POST(event) {
       "[SquareWebhook] COMPLETED payment did not match any ZipList checkout:",
       payment.id,
       payment.order_id,
+    );
+    return json({ received: true, ignored: true });
+  }
+
+  const validation = validateSquarePaymentForCheckout(payment, checkout);
+  if (!validation.ok) {
+    console.error(
+      "[SquareWebhook] COMPLETED payment does not match checkout:",
+      validation.reason,
+      "payment",
+      payment.id,
+      "checkout",
+      checkout.id,
+      "paid",
+      payment.amount_money,
+      "expected",
+      checkout.amount,
+      checkout.currency,
     );
     return json({ received: true, ignored: true });
   }
@@ -124,9 +167,7 @@ export async function POST(event) {
           phrase,
           appUrl,
           expiresAt: license?.expiresAt || "",
-          lifetime: Boolean(
-            license?.lifetime || license?.source === "voucher",
-          ),
+          lifetime: Boolean(license?.lifetime || license?.source === "voucher"),
           idempotencyKey: `ziplist-passport/${paidCheckout.id}`,
         });
         if (result.sent) await markCheckoutEmailSent(paidCheckout.id);

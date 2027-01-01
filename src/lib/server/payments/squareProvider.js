@@ -120,3 +120,26 @@ export function extractSquarePayment(event) {
 
   return payment;
 }
+
+// A signed COMPLETED payment is not automatically OUR payment. Verify the
+// money actually matches the checkout before granting anything.
+export function validateSquarePaymentForCheckout(payment, checkout) {
+  if (!payment || !checkout) return { ok: false, reason: "missing" };
+  const expectedAmount = Number(checkout.amount);
+  const paidAmount = Number(payment?.amount_money?.amount);
+  if (!Number.isFinite(expectedAmount) || paidAmount !== expectedAmount) {
+    return { ok: false, reason: "amount" };
+  }
+  const expectedCurrency = String(checkout.currency || "").toUpperCase();
+  const paidCurrency = String(
+    payment?.amount_money?.currency || "",
+  ).toUpperCase();
+  if (!expectedCurrency || paidCurrency !== expectedCurrency) {
+    return { ok: false, reason: "currency" };
+  }
+  const config = getSquareConfig();
+  if (config.locationId && payment?.location_id !== config.locationId) {
+    return { ok: false, reason: "location" };
+  }
+  return { ok: true };
+}

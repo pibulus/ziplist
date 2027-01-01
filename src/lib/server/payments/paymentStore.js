@@ -26,7 +26,9 @@ function normalizeStore(data) {
 
 function pruneStalePending(checkouts, now = Date.now()) {
   return checkouts.filter((checkout) => {
-    if (checkout?.status === "paid") return true;
+    if (checkout?.status === "paid" || checkout?.status === "refunded") {
+      return true;
+    }
     const stamp = Date.parse(checkout?.updatedAt || checkout?.createdAt || "");
     if (!Number.isFinite(stamp)) return true;
     return now - stamp < UNPAID_TTL_MS;
@@ -132,6 +134,10 @@ async function markPaid(matcher, payment) {
     }
 
     const existing = store.checkouts[idx];
+    // A replayed/late payment event must never resurrect a refunded checkout.
+    if (existing.status === "refunded") {
+      return { skipWrite: true, result: null };
+    }
     const nowIso = new Date().toISOString();
     const updated = {
       ...existing,
@@ -164,4 +170,37 @@ export async function markCheckoutPaid(providerOrderId, payment) {
 
 export async function markCheckoutPaidById(checkoutId, payment) {
   return markPaid((candidate) => candidate.id === checkoutId, payment);
+}
+
+export async function getCheckoutByProviderPaymentId(providerPaymentId) {
+  if (!providerPaymentId) return null;
+  const store = await readStore();
+  return (
+    store.checkouts.find(
+      (checkout) => checkout.providerPaymentId === providerPaymentId,
+    ) || null
+  );
+}
+
+export async function markCheckoutRefundedById(checkoutId) {
+  return mutateWithCas(storage, STORE_KEY, async (raw) => {
+    const store = normalizeStore(raw);
+    const idx = store.checkouts.findIndex(
+      (candidate) => candidate.id === checkoutId,
+    );
+    if (idx === -1) return { skipWrite: true, result: null };
+    const existing = store.checkouts[idx];
+    if (existing.status === "refunded") {
+      return { skipWrite: true, result: existing };
+    }
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...existing,
+      status: "refunded",
+      refundedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    store.checkouts[idx] = updated;
+    return { nextData: store, result: updated };
+  });
 }

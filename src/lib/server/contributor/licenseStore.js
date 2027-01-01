@@ -432,6 +432,30 @@ export async function createLicenseForCheckout(checkout) {
   return result;
 }
 
+export async function revokeLicenseForCheckout(checkoutId) {
+  if (!checkoutId) return false;
+  return mutateWithCas(storage, STORE_KEY, async (raw) => {
+    const store = normalizeLicenseStore(raw);
+    const targetId = licenseIdForCheckout(checkoutId);
+    const idx = store.licenses.findIndex(
+      (candidate) =>
+        candidate.checkoutId === checkoutId || candidate.id === targetId,
+    );
+    if (idx === -1) return { skipWrite: true, result: false };
+    if (store.licenses[idx].status === "revoked") {
+      return { skipWrite: true, result: true };
+    }
+    const now = new Date().toISOString();
+    store.licenses[idx] = {
+      ...store.licenses[idx],
+      status: "revoked",
+      revokedAt: now,
+      updatedAt: now,
+    };
+    return { nextData: store, result: true };
+  });
+}
+
 export function isLifetimeLicense(license) {
   return Boolean(license?.lifetime === true || license?.source === "voucher");
 }
@@ -938,7 +962,11 @@ export async function createVoucherLicense({ targetPhrase = "" } = {}) {
       throw error;
     }
     const existing = await findLicenseByCode(parsedPhrase);
-    if (existing && existing.status === "active" && !isLicenseExpired(existing)) {
+    if (
+      existing &&
+      existing.status === "active" &&
+      !isLicenseExpired(existing)
+    ) {
       const error = new Error(
         "Those 4 words already unlock ZipList. Enter them directly to link this device.",
       );
