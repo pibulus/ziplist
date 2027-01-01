@@ -1,7 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — The 1-Layer Modular Hierarchy & Resampling Release
 
+Sealed 2027-01-01 (`v1.0.0`). Build archive: `ziplist-v1.0.0-build.tar.gz`
+(GitHub release asset).
+
+- **Voice transcription restored (2027-01-01)**: `/api/gemini` now classifies
+  401 / `UNAUTHENTICATED` / `ACCESS_TOKEN_TYPE_UNSUPPORTED` as invalid-key and
+  rescues quota, invalid-key, and 5xx failures through OpenRouter with
+  `reasoning: { effort: "minimal" }` (Gemini 3.x/4.x otherwise burns the output
+  budget on hidden thoughts and returns `content: null`).
+- **One voice status card**: `recorderUiState` is the single source of truth —
+  a cream `VoiceStatusCard` (Try again + ✕) replaces the stacked Dismiss and
+  Try again banners; the live-room page now has voice error UI too.
+- **Capture & list fixes**: silence auto-stop pauses while the AudioContext is
+  not running and measures speech-band bins; no fragmented `MediaRecorder`
+  timeslice; walkie-talkie hold release no longer double-toggles the mic;
+  re-adding a checked item re-opens it (preserves id, LWW stamps, resets
+  sub-items); command takes (clear list / remove last item) count as real
+  changes and never re-arm a destructive retry; starter-* items excluded from
+  Gemini context; pull-to-add commits at the top of the list.
 - **Open Graph cards fixed (2026-09-11)**: `app.html` carried a legacy OG +
   Twitter block pointing at `icons/icon-512x512.png` while PageLayout and the
   live-room route each emit their own pointing at the real 1200x630
@@ -11,16 +29,12 @@
   landing in the document _before_ the only real `og:image`. Messenger
   rendered no card rather than guess. The legacy block is gone; every
   shareable route already emitted a complete one of its own.
-
 - **Pull-down-to-add**: tug the top of a list and a ghost of the draft row
   grows out from behind the top edge; release past the detent and the real
   draft row opens focused. Only arms when the page has nothing left to
   scroll, and its direction lock is the exact mirror of the carousel's, so
   no diagonal is ever both a swipe and a pull — asserted at every degree in
   `scripts/check-pull-to-add.mjs`.
-
-## 1.0.0 — The 1-Layer Modular Hierarchy & Resampling Release
-
 - **RiffRap Pastel Waterfall**: Restored rich saturated gradient cards with 12:1 WCAG AAA text contrast.
 - **Fluid 1:1 Touch Drag & Drop**: Eliminated touch delta offsets and dedicated 40px touch targets for grab handles.
 - **Zero-Jump Inline Editing**: Replaced edit modal sheets with in-place zero-pixel shift editing.

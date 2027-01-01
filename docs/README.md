@@ -15,6 +15,7 @@ plans live under `docs/archive/`.
 - `LIVE_SHARING.md` - Cloudflare Durable Object live-list architecture and deploy notes.
 - `DEVICE_SYNC_SPEC.md` - End-to-end encrypted (`AES-GCM`) multi-list Device Sync protocol, field-level merge, and verification commands.
 - `OPS-KEYS.md` - Fleet API key and production environment rules.
+- `RELEASE.md` - v1.0.0 seal: tag, build artifact, rebuild/restore paths, and the maintenance policy (what can be frozen, what can't).
 
 ## Archive
 
